@@ -412,16 +412,17 @@ class GitHubWorkCoordinator(QObject):
             self._pending_forced_refresh.discard(key)
 
             current_generation = self._environment_generations.get(env_id, 0)
+            auth_scope_mismatch = result.auth_scope is not None and result.auth_scope != self._observed_auth_scope
             if (
                 result.env_generation != current_generation
                 or result.config_generation != self._config_generation
                 or env_id not in self._environments
-                or (
-                    bool(result.auto_reviews)
-                    and (result.auth_scope is None or result.auth_scope != self._observed_auth_scope)
-                )
+                or auth_scope_mismatch
+                or (bool(result.auto_reviews) and result.auth_scope is None)
             ):
                 stale_result = True
+                if previous is not None and previous.refreshing:
+                    self._cache.pop(key, None)
             else:
                 same_scope = bool(result.auth_scope and previous and previous.auth_scope == result.auth_scope)
                 same_repo = bool(
