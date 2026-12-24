@@ -9,9 +9,8 @@ from typing import cast
 from agents_runner.environments import GitHubRepoContext
 from agents_runner.ui.pages.github_auto_review import AutoReviewCollector
 from agents_runner.ui.pages.github_auto_review import mention_item_key
-from agents_runner.prompts import load_prompt
-from agents_runner.prompts.github_prompting import build_default_request_line
-from agents_runner.prompts.github_prompting import build_primary_request
+from agents_runner.prompts.github_prompting import GitHubWorkItemPromptContext
+from agents_runner.prompts.github_prompting import build_github_work_item_prompt
 
 
 class GitHubWorkAutoReviewDispatcher:
@@ -76,14 +75,16 @@ class GitHubWorkAutoReviewDispatcher:
                 continue
 
             mention_text = str(review.get("mention_text") or "")
-            prompt = build_task_prompt(
-                item_type=item_type,
-                repo_owner=repo_owner,
-                repo_name=repo_name,
-                number=number,
-                url=str(review.get("url") or "").strip(),
-                title=str(review.get("title") or "").strip(),
-                mention_text=mention_text,
+            prompt = build_github_work_item_prompt(
+                GitHubWorkItemPromptContext(
+                    item_type=item_type,
+                    repo_owner=repo_owner,
+                    repo_name=repo_name,
+                    number=number,
+                    url=str(review.get("url") or "").strip(),
+                    title=str(review.get("title") or "").strip(),
+                    mention_text=mention_text,
+                )
             )
             if not prompt:
                 continue
@@ -110,42 +111,3 @@ class GitHubWorkAutoReviewDispatcher:
                 },
             )
             self._mark_item_active(item_key)
-
-
-def build_task_prompt(
-    *,
-    item_type: str,
-    repo_owner: str,
-    repo_name: str,
-    number: int,
-    url: str,
-    title: str,
-    mention_text: str,
-) -> str:
-    normalized_item_type = str(item_type or "").strip().lower()
-    default_request = build_default_request_line(
-        item_type=normalized_item_type,
-        repo_owner=repo_owner,
-        repo_name=repo_name,
-        number=number,
-    )
-    primary_request = build_primary_request(mention_text=mention_text, fallback=default_request)
-    if normalized_item_type == "pr":
-        return load_prompt(
-            "pr_review_template",
-            REPO_OWNER=repo_owner,
-            REPO_NAME=repo_name,
-            PR_NUMBER=number,
-            PR_URL=url,
-            PR_TITLE=title,
-            PRIMARY_REQUEST=primary_request,
-        ).strip()
-    return load_prompt(
-        "issue_fix_template",
-        REPO_OWNER=repo_owner,
-        REPO_NAME=repo_name,
-        ISSUE_NUMBER=number,
-        ISSUE_URL=url,
-        ISSUE_TITLE=title,
-        PRIMARY_REQUEST=primary_request,
-    ).strip()
