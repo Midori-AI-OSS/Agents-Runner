@@ -25,13 +25,7 @@ def escape_prompt_braces(text: str) -> str:
     return str(text or "").replace("{", "{{").replace("}", "}}")
 
 
-def build_default_request_line(
-    *,
-    item_type: str,
-    repo_owner: str,
-    repo_name: str,
-    number: int,
-) -> str:
+def build_default_request_line(*, item_type: str, repo_owner: str, repo_name: str, number: int) -> str:
     normalized = str(item_type or "").strip().lower()
     if normalized == "pr":
         return f"Review GitHub pull request #{int(number)} for repository {repo_owner}/{repo_name}."
