@@ -68,14 +68,7 @@ def delete_issue_comment(repo_owner: str, repo_name: str, *, comment_id: int) ->
     )
 
 
-def set_item_open_state(
-    repo_owner: str,
-    repo_name: str,
-    *,
-    item_type: str,
-    number: int,
-    open_state: bool,
-) -> None:
+def set_item_open_state(repo_owner: str, repo_name: str, *, item_type: str, number: int, open_state: bool) -> None:
     repo = _repo_full_name(repo_owner, repo_name)
     normalized = _safe_text(item_type).lower()
 
@@ -131,13 +124,7 @@ def add_issue_comment_reaction(repo_owner: str, repo_name: str, *, comment_id: i
     )
 
 
-def add_pull_request_review_comment_reaction(
-    repo_owner: str,
-    repo_name: str,
-    *,
-    comment_id: int,
-    reaction: str,
-) -> None:
+def react_to_pr_review_comment(repo_owner: str, repo_name: str, *, comment_id: int, reaction: str) -> None:
     repo = _repo_full_name(repo_owner, repo_name)
     reaction_value = _safe_text(reaction)
     if reaction_value not in {"+1", "-1", "eyes", "rocket", "hooray"}:
@@ -158,14 +145,7 @@ def add_pull_request_review_comment_reaction(
     )
 
 
-def add_pull_request_review_reaction(
-    repo_owner: str,
-    repo_name: str,
-    *,
-    pull_number: int,
-    review_id: int,
-    reaction: str,
-) -> None:
+def react_to_pr_review(repo_owner: str, repo_name: str, *, pull_number: int, review_id: int, reaction: str) -> None:
     repo = _repo_full_name(repo_owner, repo_name)
     reaction_value = _safe_text(reaction)
     if reaction_value not in {"+1", "-1", "eyes", "rocket", "hooray"}:
