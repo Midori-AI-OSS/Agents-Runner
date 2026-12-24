@@ -30,9 +30,12 @@ from .work_item_mutations import set_item_open_state as set_item_open_state
 from .work_item_mutations import delete_issue_comment as delete_issue_comment
 from .work_item_mutations import post_comment_with_id as post_comment_with_id
 from .work_item_reads import list_open_pull_requests as _read_open_pull_requests
-from .work_item_mutations import react_to_pr_review as add_pull_request_review_reaction
+from .work_item_mutations import react_to_pr_review as _react_to_pr_review
 from .work_item_mutations import add_issue_comment_reaction as add_issue_comment_reaction
-from .work_item_mutations import react_to_pr_review_comment as add_pull_request_review_comment_reaction
+from .work_item_mutations import react_to_pr_review_comment as _react_to_pr_review_comment
+
+add_pull_request_review_reaction = _react_to_pr_review
+add_pull_request_review_comment_reaction = _react_to_pr_review_comment
 
 AUTO_REVIEW_MARKER_TOKEN = "<!-- midori-ai-agents-runner-auto-review-marker -->"
 _READ_RETRY_MAX_ATTEMPTS = 4
