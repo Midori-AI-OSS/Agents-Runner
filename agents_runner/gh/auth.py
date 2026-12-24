@@ -18,14 +18,17 @@ from enum import Enum
 from typing import Callable
 from typing import cast
 
-from .process import run_gh
 from .errors import GhManagementError
+from .process import run_gh
+from .rate_limiter import GhRateLimitPauseError
 from .rate_limiter import parse_rate_limit_seconds
+from .rate_limiter import pause_rate_limit_scope
 from .rate_limiter import push_rate_limit_scope
+from .rate_limiter import rate_limit_pause_remaining
 from agents_runner.persistence import default_state_path
 
 _AUTH_CACHE_TTL_S = 300.0
-_AUTH_FAILURE_BACKOFF_S = 5.0
+_AUTH_FAILURE_BACKOFF_S = 30.0
 _SHARED_AUTH_CACHE_TIMEOUT_S = 30.0
 _SHARED_AUTH_CACHE_TABLE = "gh_auth_snapshot_v1"
 _AUTH_PROBE_RATE_LIMIT_SCOPE = "__gh_auth_status_probe__"
@@ -41,6 +44,7 @@ class GhAuthError(Enum):
     NONE = "none"
     TIMEOUT = "timeout"
     UNAVAILABLE = "unavailable"
+    RATE_LIMITED = "rate_limited"
 
 
 @dataclass(frozen=True)
@@ -136,6 +140,10 @@ def _snapshot_scope(context_key: str, login: str, generation: str = "") -> str |
     return hashlib.sha256(f"gh-auth-scope-v1\n{context_key}\n{generation}\n{login.lower()}".encode("utf-8")).hexdigest()
 
 
+def _auth_probe_rate_limit_scope() -> tuple[str, str]:
+    return f"{_AUTH_PROBE_RATE_LIMIT_SCOPE}:{_auth_context_key()}", _active_host()
+
+
 def _parse_login_from_auth_status(text: str, host: str) -> str:
     accounts: list[tuple[str, str, bool | None]] = []
     for line in str(text or "").splitlines():
@@ -163,23 +171,31 @@ def _is_explicitly_logged_out(text: str) -> bool:
     )
 
 
-def _failure_ttl(error: GhAuthError, *, background: bool, stderr: str = "", stdout: str = "") -> float:
-    if not background:
-        return 0.0
-    if error == GhAuthError.UNAVAILABLE:
-        return max(_AUTH_FAILURE_BACKOFF_S, parse_rate_limit_seconds(stderr, stdout) or _AUTH_FAILURE_BACKOFF_S)
-    return _AUTH_FAILURE_BACKOFF_S
+def _failure_ttl(*, background: bool) -> float:
+    return _AUTH_FAILURE_BACKOFF_S if background else 0.0
+
+
+def _rate_limited_snapshot(retry_after_s: float) -> GhAuthSnapshot:
+    return GhAuthSnapshot(False, "", _monotonic() + max(0.0, retry_after_s), GhAuthError.RATE_LIMITED)
 
 
 def _resolve_login_from_api(*, timeout_s: float, background: bool) -> GhAuthSnapshot:
-    host = _active_host()
+    scope = _auth_probe_rate_limit_scope()
+    pause_remaining = rate_limit_pause_remaining(scope)
+    if pause_remaining > 0.0:
+        return _rate_limited_snapshot(pause_remaining)
     try:
-        with push_rate_limit_scope((_AUTH_PROBE_RATE_LIMIT_SCOPE, host)):
+        with push_rate_limit_scope(scope, fail_fast=True):
             proc = run_gh(["gh", "api", "user", "-H", "Accept: application/vnd.github+json"], timeout_s=timeout_s)
+    except GhRateLimitPauseError as exc:
+        return _rate_limited_snapshot(exc.retry_after_s)
     except GhManagementError as exc:
         error = GhAuthError.TIMEOUT if "timed out" in str(exc).lower() else GhAuthError.UNAVAILABLE
-        return GhAuthSnapshot(False, "", _monotonic() + _failure_ttl(error, background=background), error)
+        return GhAuthSnapshot(False, "", _monotonic() + _failure_ttl(background=background), error)
     output = "\n".join(part for part in (_safe_text(proc.stdout), _safe_text(proc.stderr)) if part)
+    retry_after_s = parse_rate_limit_seconds(proc.stderr or "", proc.stdout or "")
+    if retry_after_s is not None:
+        return _rate_limited_snapshot(retry_after_s)
     if proc.returncode != 0:
         if any(
             marker in output.lower()
@@ -190,8 +206,7 @@ def _resolve_login_from_api(*, timeout_s: float, background: bool) -> GhAuthSnap
         return GhAuthSnapshot(
             False,
             "",
-            _monotonic()
-            + _failure_ttl(error, background=background, stderr=proc.stderr or "", stdout=proc.stdout or ""),
+            _monotonic() + _failure_ttl(background=background),
             error,
         )
     try:
@@ -202,7 +217,7 @@ def _resolve_login_from_api(*, timeout_s: float, background: bool) -> GhAuthSnap
     login = _safe_text(data_dict.get("login") if data_dict is not None else "").lower()
     if not login:
         error = GhAuthError.UNAVAILABLE
-        return GhAuthSnapshot(False, "", _monotonic() + _failure_ttl(error, background=background), error)
+        return GhAuthSnapshot(False, "", _monotonic() + _failure_ttl(background=background), error)
     return GhAuthSnapshot(
         True,
         login,
@@ -213,24 +228,27 @@ def _resolve_login_from_api(*, timeout_s: float, background: bool) -> GhAuthSnap
 
 def _refresh_snapshot(*, timeout_s: float, background: bool = False) -> GhAuthSnapshot:
     host = _active_host()
+    scope = _auth_probe_rate_limit_scope()
+    pause_remaining = rate_limit_pause_remaining(scope)
+    if pause_remaining > 0.0:
+        return _rate_limited_snapshot(pause_remaining)
+    status_args = ["gh", "auth", "status"]
+    if host != "github.com":
+        status_args.extend(["--hostname", host])
     try:
-        with push_rate_limit_scope((_AUTH_PROBE_RATE_LIMIT_SCOPE, host)):
-            proc = run_gh(["gh", "auth", "status"], timeout_s=timeout_s)
+        with push_rate_limit_scope(scope, fail_fast=True):
+            proc = run_gh(status_args, timeout_s=timeout_s)
+    except GhRateLimitPauseError as exc:
+        return _rate_limited_snapshot(exc.retry_after_s)
     except GhManagementError as exc:
         error = GhAuthError.TIMEOUT if "timed out" in str(exc).lower() else GhAuthError.UNAVAILABLE
-        return GhAuthSnapshot(False, "", _monotonic() + _failure_ttl(error, background=background), error)
+        return GhAuthSnapshot(False, "", _monotonic() + _failure_ttl(background=background), error)
     stderr = proc.stderr or ""
     stdout = proc.stdout or ""
     output = "\n".join(part for part in (_safe_text(stdout), _safe_text(stderr)) if part)
     rate_limit_s = parse_rate_limit_seconds(stderr, stdout)
     if rate_limit_s is not None:
-        error = GhAuthError.UNAVAILABLE
-        return GhAuthSnapshot(
-            False,
-            "",
-            _monotonic() + _failure_ttl(error, background=background, stderr=stderr, stdout=stdout),
-            error,
-        )
+        return _rate_limited_snapshot(rate_limit_s)
     login = _parse_login_from_auth_status(output, host)
     if proc.returncode == 0 and login:
         return GhAuthSnapshot(
@@ -380,9 +398,11 @@ def _refresh_shared(*, timeout_s: float, use_cache: bool, request_ns: int, backg
                             reuse_expired=request_started_before_refresh,
                         )
                         request_is_coalesced = request_started_before_refresh or (
-                            use_cache
-                            and cached_snapshot is not None
-                            and (background or cached_snapshot.error == GhAuthError.NONE)
+                            cached_snapshot is not None
+                            and (
+                                cached_snapshot.error == GhAuthError.RATE_LIMITED
+                                or (use_cache and (background or cached_snapshot.error == GhAuthError.NONE))
+                            )
                         )
                         if cached_snapshot is not None and row[5] == generation and request_is_coalesced:
                             connection.execute("COMMIT")
@@ -432,11 +452,13 @@ def get_gh_auth_snapshot(*, timeout_s: float = 10, use_cache: bool = True, backg
     with _cache_condition:
         now_s = _monotonic()
         if (
-            use_cache
-            and _cached_snapshot is not None
+            _cached_snapshot is not None
             and _cached_context_key == context_key
             and _cached_snapshot.expires_at > now_s
-            and (background or _cached_snapshot.error == GhAuthError.NONE)
+            and (
+                _cached_snapshot.error == GhAuthError.RATE_LIMITED
+                or (use_cache and (background or _cached_snapshot.error == GhAuthError.NONE))
+            )
         ):
             if _cached_shared_generation == _active_shared_cache_generation():
                 return _cached_snapshot
@@ -540,7 +562,12 @@ def resolve_authenticated_login(*, timeout_s: float = 10.0, use_cache: bool = Tr
 
 
 def _rate_limit_resolver() -> str:
-    return get_gh_auth_snapshot(timeout_s=20.0, use_cache=True, background=True).login
+    snapshot = get_gh_auth_snapshot(timeout_s=20.0, use_cache=True, background=True)
+    if snapshot.error != GhAuthError.RATE_LIMITED:
+        return snapshot.login
+    scope = _auth_probe_rate_limit_scope()
+    pause_rate_limit_scope(scope, max(0.0, snapshot.expires_at - _monotonic()))
+    return scope[0]
 
 
 from .rate_limiter import set_login_resolver as _set_login_resolver

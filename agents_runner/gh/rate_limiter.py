@@ -18,6 +18,8 @@ from typing import Callable
 
 from midori_ai_logger import MidoriAiLogger
 
+from .errors import GhManagementError
+
 
 _monotonic = time.monotonic
 _module_lock = threading.Lock()
@@ -28,6 +30,15 @@ _priority_stack = threading.local()
 _login_resolver: Callable[[], str] = lambda: ""
 logger = MidoriAiLogger(channel=None, name=__name__)
 _rate_limit_scope: ContextVar[tuple[str, str] | None] = ContextVar("gh_rate_limit_scope", default=None)
+_rate_limit_fail_fast: ContextVar[bool] = ContextVar("gh_rate_limit_fail_fast", default=False)
+
+
+class GhRateLimitPauseError(GhManagementError):
+    """Raised when a scoped auth probe must not wait through a rate-limit pause."""
+
+    def __init__(self, retry_after_s: float) -> None:
+        super().__init__(f"GitHub rate limit active for {retry_after_s:.0f}s")
+        self.retry_after_s = retry_after_s
 
 
 class Priority(enum.Enum):
@@ -57,12 +68,14 @@ class push_priority:
 
 
 @contextmanager
-def push_rate_limit_scope(scope: tuple[str, str]) -> Generator[None, None, None]:
+def push_rate_limit_scope(scope: tuple[str, str], *, fail_fast: bool = False) -> Generator[None, None, None]:
     """Use an explicit rate-limit bucket without resolving the active login."""
     scope_token = _rate_limit_scope.set(scope)
+    fail_fast_token = _rate_limit_fail_fast.set(fail_fast)
     try:
         yield
     finally:
+        _rate_limit_fail_fast.reset(fail_fast_token)
         _rate_limit_scope.reset(scope_token)
 
 
@@ -142,7 +155,11 @@ class _TokenBucket:
             self._pause_until = max(self._pause_until or pause_until, pause_until)
             self._condition.notify_all()
 
-    def consume(self, priority: Priority = Priority.LOW) -> None:
+    def pause_remaining(self) -> float:
+        with self._condition:
+            return max(0.0, (self._pause_until or 0.0) - _monotonic())
+
+    def consume(self, priority: Priority = Priority.LOW, *, fail_fast: bool = False) -> None:
         """Acquire one permit, serving HIGH-priority callers before LOW.
 
         When a LOW-priority caller is waiting and a HIGH-priority caller
@@ -161,6 +178,8 @@ class _TokenBucket:
                         if remaining <= 0.0:
                             self._pause_until = None
                         else:
+                            if fail_fast:
+                                raise GhRateLimitPauseError(remaining)
                             self._condition.wait(timeout=remaining)
                             continue
 
@@ -218,7 +237,7 @@ def acquire(args: list[str]) -> None:
         return
     explicit_scope = _current_rate_limit_scope()
     if explicit_scope is not None:
-        _consume(*explicit_scope, priority=_current_priority())
+        _consume(*explicit_scope, priority=_current_priority(), fail_fast=_rate_limit_fail_fast.get())
         return
     if executable == "gh" and len(args) >= 3 and args[1] == "auth" and args[2] in ("status", "login"):
         return
@@ -234,7 +253,7 @@ def acquire(args: list[str]) -> None:
         _rate_limit_guard.active = False
 
 
-def _consume(login: str, host: str, *, priority: Priority = Priority.LOW) -> None:
+def _consume(login: str, host: str, *, priority: Priority = Priority.LOW, fail_fast: bool = False) -> None:
     if not login:
         return
     key = (login, host)
@@ -243,7 +262,24 @@ def _consume(login: str, host: str, *, priority: Priority = Priority.LOW) -> Non
         if bucket is None:
             bucket = _TokenBucket(_read_rate_from_state())
             _buckets[key] = bucket
-    bucket.consume(priority=priority)
+    bucket.consume(priority=priority, fail_fast=fail_fast)
+
+
+def rate_limit_pause_remaining(scope: tuple[str, str]) -> float:
+    with _module_lock:
+        bucket = _buckets.get(scope)
+    return bucket.pause_remaining() if bucket is not None else 0.0
+
+
+def pause_rate_limit_scope(scope: tuple[str, str], seconds: float) -> None:
+    if seconds <= 0.0:
+        return
+    with _module_lock:
+        bucket = _buckets.get(scope)
+        if bucket is None:
+            bucket = _TokenBucket(_read_rate_from_state())
+            _buckets[scope] = bucket
+    bucket.pause(seconds)
 
 
 def _host_for_args(args: list[str]) -> str:
@@ -363,7 +399,7 @@ def check_and_handle_rate_limit(args: list[str], stderr: str, stdout: str) -> No
     source = _describe_source(stderr, stdout, pause_seconds)
     logger.info(
         "[gh-rate-limit] account=%s host=%s pause=%.0fs source=%s",
-        login,
+        "scoped" if explicit_scope is not None else login,
         host,
         pause_seconds,
         source,
