@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
-import datetime
-import enum
+import os
 import re
-import threading
+import enum
 import time
+import datetime
+import threading
 
+from typing import cast
 from typing import Callable
+from contextvars import ContextVar
+from collections.abc import Generator
+from contextlib import contextmanager
 
 from midori_ai_logger import MidoriAiLogger
+
+from .errors import GhManagementError
 
 
 _monotonic = time.monotonic
@@ -21,6 +28,16 @@ _priority_stack = threading.local()
 
 _login_resolver: Callable[[], str] = lambda: ""
 logger = MidoriAiLogger(channel=None, name=__name__)
+_rate_limit_scope: ContextVar[tuple[str, str] | None] = ContextVar("gh_rate_limit_scope", default=None)
+_rate_limit_fail_fast: ContextVar[bool] = ContextVar("gh_rate_limit_fail_fast", default=False)
+
+
+class GhRateLimitPauseError(GhManagementError):
+    """Raised when a scoped auth probe must not wait through a rate-limit pause."""
+
+    def __init__(self, retry_after_s: float) -> None:
+        super().__init__(f"GitHub rate limit active for {retry_after_s:.0f}s")
+        self.retry_after_s = retry_after_s
 
 
 class Priority(enum.Enum):
@@ -49,12 +66,25 @@ class push_priority:
             stack.pop()
 
 
+@contextmanager
+def push_rate_limit_scope(scope: tuple[str, str], *, fail_fast: bool = False) -> Generator[None, None, None]:
+    """Use an explicit rate-limit bucket without resolving the active login."""
+    scope_token = _rate_limit_scope.set(scope)
+    fail_fast_token = _rate_limit_fail_fast.set(fail_fast)
+    try:
+        yield
+    finally:
+        _rate_limit_fail_fast.reset(fail_fast_token)
+        _rate_limit_scope.reset(scope_token)
+
+
 def _get_priority_stack() -> list[Priority]:
     try:
-        return _priority_stack.values
+        return cast(list[Priority], _priority_stack.values)
     except AttributeError:
-        _priority_stack.values = []
-        return _priority_stack.values
+        stack: list[Priority] = []
+        _priority_stack.values = stack
+        return stack
 
 
 def _current_priority() -> Priority:
@@ -62,6 +92,10 @@ def _current_priority() -> Priority:
     if stack:
         return stack[-1]
     return Priority.LOW
+
+
+def _current_rate_limit_scope() -> tuple[str, str] | None:
+    return _rate_limit_scope.get()
 
 
 _RATE_LIMIT_MARKER_RE = re.compile(
@@ -120,7 +154,11 @@ class _TokenBucket:
             self._pause_until = max(self._pause_until or pause_until, pause_until)
             self._condition.notify_all()
 
-    def consume(self, priority: Priority = Priority.LOW) -> None:
+    def pause_remaining(self) -> float:
+        with self._condition:
+            return max(0.0, (self._pause_until or 0.0) - _monotonic())
+
+    def consume(self, priority: Priority = Priority.LOW, *, fail_fast: bool = False) -> None:
         """Acquire one permit, serving HIGH-priority callers before LOW.
 
         When a LOW-priority caller is waiting and a HIGH-priority caller
@@ -139,6 +177,8 @@ class _TokenBucket:
                         if remaining <= 0.0:
                             self._pause_until = None
                         else:
+                            if fail_fast:
+                                raise GhRateLimitPauseError(remaining)
                             self._condition.wait(timeout=remaining)
                             continue
 
@@ -183,9 +223,8 @@ def set_login_resolver(resolver: Callable[[], str]) -> None:
 def acquire(args: list[str]) -> None:
     """Rate-limit gate called before every gh CLI subprocess invocation.
 
-    Skips git commands, auth status/login probes, and unknown-account
-    calls (which handles the bootstrap case where login resolution
-    itself triggers a ``run_gh`` call).
+    Skips git commands and unscoped auth status/login probes. Explicitly scoped
+    calls use their own bucket without resolving the active account recursively.
 
     Priority is read from the thread-local context stack (set by
     callers via ``push_priority``) and defaults to ``LOW``.
@@ -194,6 +233,10 @@ def acquire(args: list[str]) -> None:
         return
     executable = args[0]
     if executable == "git":
+        return
+    explicit_scope = _current_rate_limit_scope()
+    if explicit_scope is not None:
+        _consume(*explicit_scope, priority=_current_priority(), fail_fast=_rate_limit_fail_fast.get())
         return
     if executable == "gh" and len(args) >= 3 and args[1] == "auth" and args[2] in ("status", "login"):
         return
@@ -204,12 +247,12 @@ def acquire(args: list[str]) -> None:
         login = _login_resolver()
         if not login:
             return
-        _consume(login, "github.com", priority=_current_priority())
+        _consume(login, _host_for_args(args), priority=_current_priority())
     finally:
         _rate_limit_guard.active = False
 
 
-def _consume(login: str, host: str, *, priority: Priority = Priority.LOW) -> None:
+def _consume(login: str, host: str, *, priority: Priority = Priority.LOW, fail_fast: bool = False) -> None:
     if not login:
         return
     key = (login, host)
@@ -218,7 +261,33 @@ def _consume(login: str, host: str, *, priority: Priority = Priority.LOW) -> Non
         if bucket is None:
             bucket = _TokenBucket(_read_rate_from_state())
             _buckets[key] = bucket
-    bucket.consume(priority=priority)
+    bucket.consume(priority=priority, fail_fast=fail_fast)
+
+
+def rate_limit_pause_remaining(scope: tuple[str, str]) -> float:
+    with _module_lock:
+        bucket = _buckets.get(scope)
+    return bucket.pause_remaining() if bucket is not None else 0.0
+
+
+def pause_rate_limit_scope(scope: tuple[str, str], seconds: float) -> None:
+    if seconds <= 0.0:
+        return
+    with _module_lock:
+        bucket = _buckets.get(scope)
+        if bucket is None:
+            bucket = _TokenBucket(_read_rate_from_state())
+            _buckets[scope] = bucket
+    bucket.pause(seconds)
+
+
+def _host_for_args(args: list[str]) -> str:
+    for index, arg in enumerate(args[:-1]):
+        if arg == "--hostname":
+            return args[index + 1].strip().lower()
+        if arg.startswith("--hostname="):
+            return arg.partition("=")[2].strip().lower()
+    return (os.environ.get("GH_HOST") or "").strip().lower() or "github.com"
 
 
 def invalidate_all() -> None:
@@ -270,6 +339,11 @@ def _parse_rate_limit_seconds(stderr: str, stdout: str) -> float | None:
     return 300.0
 
 
+def parse_rate_limit_seconds(stderr: str, stdout: str) -> float | None:
+    """Return the server-supplied wait time from a rate-limit response."""
+    return _parse_rate_limit_seconds(stderr, stdout)
+
+
 def _describe_source(stderr: str, stdout: str, pause_seconds: float) -> str:
     """Return a short label describing where the pause duration came from."""
     combined = (stderr or "") + "\n" + (stdout or "")
@@ -304,10 +378,12 @@ def check_and_handle_rate_limit(args: list[str], stderr: str, stdout: str) -> No
     pause_seconds = _parse_rate_limit_seconds(stderr, stdout)
     if pause_seconds is None:
         return
-    login = _login_resolver()
+    explicit_scope = _current_rate_limit_scope()
+    login = explicit_scope[0] if explicit_scope is not None else _login_resolver()
+    host = explicit_scope[1] if explicit_scope is not None else _host_for_args(args)
     if not login:
         return
-    account_key = (login, "github.com")
+    account_key = (login, host)
     with _module_lock:
         bucket = _buckets.get(account_key)
         if bucket is None:
@@ -320,10 +396,5 @@ def check_and_handle_rate_limit(args: list[str], stderr: str, stdout: str) -> No
         return
     _last_rate_limit_log[account_key] = expected_pause_until
     source = _describe_source(stderr, stdout, pause_seconds)
-    logger.info(
-        "[gh-rate-limit] account=%s host=%s pause=%.0fs source=%s",
-        login,
-        "github.com",
-        pause_seconds,
-        source,
-    )
+    account = "scoped" if explicit_scope is not None else login
+    logger.info("[gh-rate-limit] account=%s host=%s pause=%.0fs source=%s", account, host, pause_seconds, source)

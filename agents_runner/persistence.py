@@ -1,15 +1,16 @@
 import os
-import tempfile
 import time
+import tempfile
+
+from typing import Any
+from datetime import datetime
+from collections.abc import Iterator
 
 import tomli
 import tomli_w
 
-from datetime import datetime
-from collections.abc import Iterator
-from typing import Any
-
 from agents_runner.prompt_sanitizer import sanitize_prompt
+from agents_runner.task_archives import DoneTaskArchiveSnapshot
 
 
 STATE_VERSION = 4
@@ -252,48 +253,8 @@ def load_task_payload(state_path: str, task_id: str, *, archived: bool) -> dict[
 
 
 def load_done_task_payloads(state_path: str, *, offset: int = 0, limit: int = 10) -> list[dict[str, Any]]:
-    try:
-        offset = max(0, int(offset))
-    except Exception:
-        offset = 0
-    try:
-        limit = max(1, int(limit))
-    except Exception:
-        limit = 10
-
-    done = tasks_done_dir(state_path)
-    if not os.path.isdir(done):
-        return []
-
-    names: list[str] = []
-    try:
-        for name in os.listdir(done):
-            if name.endswith(".toml"):
-                names.append(name)
-    except OSError:
-        return []
-
-    def _mtime(name: str) -> float:
-        try:
-            return float(os.path.getmtime(os.path.join(done, name)))
-        except OSError:
-            return 0.0
-
-    names.sort(key=_mtime, reverse=True)
-
-    payloads: list[dict[str, Any]] = []
-    for name in names[offset : offset + limit]:
-        path = os.path.join(done, name)
-        if not os.path.isfile(path):
-            continue
-        try:
-            with open(path, "rb") as f:
-                payload = tomli.load(f)
-        except Exception:
-            continue
-        if isinstance(payload, dict):  # pyright: ignore[reportUnnecessaryIsInstance]
-            payloads.append(payload)
-    return payloads
+    snapshot = DoneTaskArchiveSnapshot(tasks_done_dir(state_path))
+    return snapshot.load_page(offset, limit).payloads
 
 
 def load_all_done_task_payloads(state_path: str) -> list[dict[str, Any]]:

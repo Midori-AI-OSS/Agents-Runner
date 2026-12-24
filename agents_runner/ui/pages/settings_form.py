@@ -2,88 +2,79 @@ from __future__ import annotations
 
 import threading
 
-from dataclasses import dataclass
 from pathlib import Path
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from PySide6.QtCore import QObject
-from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt, Signal
-from PySide6.QtGui import QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication
-from PySide6.QtWidgets import QCheckBox
-from PySide6.QtWidgets import QComboBox
-from PySide6.QtWidgets import QDoubleSpinBox
-from PySide6.QtWidgets import QGridLayout
-from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QLabel
 from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QSlider
+from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QSpinBox
+from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QComboBox
+from PySide6.QtWidgets import QGridLayout
+from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QListWidget
-from PySide6.QtWidgets import QListWidgetItem
-from PySide6.QtWidgets import QPlainTextEdit
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QSizePolicy
-from PySide6.QtWidgets import QSlider
-from PySide6.QtWidgets import QSpinBox
-from PySide6.QtWidgets import QStackedWidget
 from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import QVBoxLayout
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QDoubleSpinBox
+from PySide6.QtWidgets import QPlainTextEdit
+from PySide6.QtWidgets import QStackedWidget
+from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt, Signal
 
+from agents_runner.ui.widgets import ArcSpinner
+from agents_runner.ui.radio import RadioController
 from agents_runner.agent_cli import normalize_agent
-from agents_runner.agent_configs.model import AgentConfig
-from agents_runner.agent_configs.storage import delete_agent_config
-from agents_runner.agent_configs.storage import find_envs_referencing_config
-from agents_runner.agent_configs.storage import load_agent_configs
-from agents_runner.agent_configs.storage import save_agent_config
+from agents_runner.ui.widgets import EdgeFadeScrollArea
+from agents_runner.environments import load_environments
 from agents_runner.agent_labels import format_agent_ui_label
+from agents_runner.ui.graphics import normalize_ui_theme_name
+from agents_runner.ui.graphics import available_ui_theme_names
+from agents_runner.terminal_apps import detect_terminal_options
+from agents_runner.ui.widgets.usage_pane import GhUsagePaneWidget
+from agents_runner.ui.widgets.theme_preview import ThemePreviewTile
 from agents_runner.agent_systems import available_agent_system_names
 from agents_runner.agent_systems import get_default_agent_system_name
-from agents_runner.environments import load_environments
 from agents_runner.environments import normalize_opencode_interactive_mode
+from agents_runner.environments.task_workspaces import scratch_drive_status
+from agents_runner.ui.dialogs.theme_preview_dialog import ThemePreviewDialog
+from agents_runner.environments.task_workspaces import (
+    ScratchDriveStatus,
+)
+from agents_runner.ui.pages.github_username_list import GitHubUsernameListWidget
 from agents_runner.environments.github_repo import resolve_environment_github_repo
+from agents_runner.ui.pages.settings_agent_configs import SettingsAgentConfigsMixin
+from agents_runner.ui.widgets.artifact_highlighter import ArtifactSyntaxHighlighter
+from agents_runner.gh.automation_policy import normalize_default_marker_comment_mode
+from agents_runner.environments.task_workspaces import (
+    SCRATCH_TASK_WORKSPACES_ROOT,
+)
+from agents_runner.environments.task_workspaces import normalize_task_workspace_location
 from agents_runner.environments.task_workspaces import (
     TASK_WORKSPACE_LOCATION_APP_DATA,
 )
 from agents_runner.environments.task_workspaces import (
-    SCRATCH_TASK_WORKSPACES_ROOT,
-)
-from agents_runner.environments.task_workspaces import (
-    ScratchDriveStatus,
-)
-from agents_runner.environments.task_workspaces import (
     TASK_WORKSPACE_LOCATION_SCRATCH_DRIVE,
 )
-from agents_runner.environments.task_workspaces import normalize_task_workspace_location
-from agents_runner.environments.task_workspaces import scratch_drive_status
-from agents_runner.terminal_apps import detect_terminal_options
 from agents_runner.ui.pages.github_trust import (
     collect_seed_usernames_for_cloned_environments,
-)
-from agents_runner.ui.pages.github_username_list import GitHubUsernameListWidget
-from agents_runner.ui.radio import RadioController
-from agents_runner.ui.dialogs.agent_config_dialog import AgentConfigDialog
-from agents_runner.cli import get_opencode_cli_overrides
-from agents_runner.ui.dialogs.theme_preview_dialog import ThemePreviewDialog
-from agents_runner.ui.graphics import available_ui_theme_names
-from agents_runner.ui.graphics import normalize_ui_theme_name
-from agents_runner.ui.widgets import EdgeFadeScrollArea
-from agents_runner.ui.widgets import ArcSpinner
-from agents_runner.ui.widgets.artifact_highlighter import ArtifactSyntaxHighlighter
-from agents_runner.ui.widgets.theme_preview import ThemePreviewTile
-from agents_runner.ui.widgets.usage_pane import GhUsagePaneWidget
-from agents_runner.ui.constants import (
-    GRID_HORIZONTAL_SPACING,
-    GRID_VERTICAL_SPACING,
-    BUTTON_ROW_SPACING,
 )
 from agents_runner.ui.utils.form_helpers import (
     add_grid_row,
     configure_form_grid,
     create_stretch_row,
 )
-from agents_runner.gh.automation_policy import normalize_default_marker_comment_mode
-from agents_runner.persistence import default_state_path
+from agents_runner.ui.constants import (
+    GRID_HORIZONTAL_SPACING,
+    GRID_VERTICAL_SPACING,
+    BUTTON_ROW_SPACING,
+)
 
 
 @dataclass(frozen=True)
@@ -120,7 +111,7 @@ class _WorkspaceStatusWorker(QObject):
         self.finished.emit(self._request_id, status)
 
 
-class SettingsFormMixin:
+class SettingsFormMixin(SettingsAgentConfigsMixin):
     if TYPE_CHECKING:
         _pane_specs: list[_SettingsPaneSpec]
         _nav_buttons: dict[str, QToolButton]
@@ -246,35 +237,7 @@ class SettingsFormMixin:
         self._opencode_interactive_mode.addItem("Ask", "ask")
         self._opencode_interactive_mode.setToolTip("Default OpenCode launch mode for Run Interactive.")
 
-        self._agent_configs: list[AgentConfig] = []
-        self._agent_configs_by_id: dict[str, AgentConfig] = {}
-        self._agent_configs_list = QListWidget()
-        self._agent_configs_list.setToolTip("Saved agent configurations.")
-        self._agent_configs_list.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Expanding,
-        )
-        self._agent_configs_list.currentRowChanged.connect(lambda _row=0: self._sync_agent_configs_actions())
-        self._agent_configs_list.itemDoubleClicked.connect(lambda _item=None: self._on_agent_configs_edit_clicked())
-        self._agent_configs_list.setStyleSheet(
-            "QListWidget::item:selected { background-color: rgba(148, 163, 184, 50); }"
-        )
-
-        self._agent_configs_add = QToolButton()
-        self._agent_configs_add.setText("Add")
-        self._agent_configs_add.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self._agent_configs_add.clicked.connect(self._on_agent_configs_add_clicked)
-
-        self._agent_configs_edit = QToolButton()
-        self._agent_configs_edit.setText("Edit")
-        self._agent_configs_edit.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self._agent_configs_edit.clicked.connect(self._on_agent_configs_edit_clicked)
-
-        self._agent_configs_delete = QToolButton()
-        self._agent_configs_delete.setText("Delete")
-        self._agent_configs_delete.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self._agent_configs_delete.clicked.connect(self._on_agent_configs_delete_clicked)
-        self._sync_agent_configs_actions()
+        self._build_agent_config_controls()
 
         self._ui_theme = QComboBox()
         self._ui_theme.setToolTip(
@@ -737,14 +700,7 @@ class SettingsFormMixin:
         self._register_page("agent_defaults", agent_page)
 
         agent_configs_page, agent_configs_body = self._create_page(specs_by_key["agent_configs"])
-        agent_configs_body.addWidget(self._agent_configs_list, 1)
-        agent_configs_actions = QHBoxLayout()
-        agent_configs_actions.setSpacing(BUTTON_ROW_SPACING)
-        agent_configs_actions.addWidget(self._agent_configs_add)
-        agent_configs_actions.addWidget(self._agent_configs_edit)
-        agent_configs_actions.addWidget(self._agent_configs_delete)
-        agent_configs_actions.addStretch(1)
-        agent_configs_body.addLayout(agent_configs_actions)
+        self._build_agent_configs_page(agent_configs_body)
         self._register_page("agent_configs", agent_configs_page)
 
         github_config_page, github_config_body = self._create_page(specs_by_key["github_config"])
@@ -966,232 +922,6 @@ class SettingsFormMixin:
                 self._compact_nav.addItem(button_label, spec.key)
 
         nav_layout.addStretch(1)
-
-    def _resolve_state_path(self) -> str:
-        state_path = str(getattr(self, "_state_path", "") or "").strip()
-        if state_path:
-            return state_path
-        window = getattr(self, "window", lambda: None)()
-        state_path = str(getattr(window, "_state_path", "") or "").strip()
-        if state_path:
-            return state_path
-        return default_state_path()
-
-    def _agent_config_usage_counts(self) -> dict[str, int]:
-        state_path = self._resolve_state_path()
-        counts: dict[str, int] = {}
-        try:
-            configs = load_agent_configs(state_path)
-        except Exception:
-            configs = []
-        for cfg in configs:
-            config_id = str(getattr(cfg, "config_id", "") or "").strip()
-            if not config_id:
-                continue
-            try:
-                refs = find_envs_referencing_config(state_path, config_id)
-            except Exception:
-                refs = []
-            counts[config_id] = len(refs)
-        return counts
-
-    def _refresh_agent_configs_list(self, *, select_config_id: str = "") -> None:
-        if not hasattr(self, "_agent_configs_list"):
-            return
-
-        selected = str(select_config_id or "").strip()
-        if not selected:
-            selected = str(self._agent_configs_selected_config_id() or "").strip()
-
-        try:
-            configs = load_agent_configs(self._resolve_state_path())
-        except Exception:
-            configs = []
-        configs.sort(key=lambda cfg: str(getattr(cfg, "config_id", "") or "").lower())
-
-        self._agent_configs = list(configs)
-        self._agent_configs_by_id = {
-            str(cfg.config_id or "").strip(): cfg for cfg in configs if str(getattr(cfg, "config_id", "") or "").strip()
-        }
-
-        usage_counts = self._agent_config_usage_counts()
-
-        self._agent_configs_list.clear()
-        if not configs:
-            empty = QListWidgetItem("No agent configs saved.")
-            empty.setFlags(Qt.ItemFlag.NoItemFlags)
-            self._agent_configs_list.addItem(empty)
-            self._sync_agent_configs_actions()
-            return
-
-        chosen_row = -1
-        for index, cfg in enumerate(configs):
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, str(cfg.config_id or ""))
-            widget = self._create_agent_config_row_widget(cfg, usage_counts=usage_counts)
-            item.setSizeHint(widget.sizeHint())
-            self._agent_configs_list.addItem(item)
-            self._agent_configs_list.setItemWidget(item, widget)
-            if selected and str(cfg.config_id or "").strip() == selected:
-                chosen_row = index
-
-        if chosen_row >= 0:
-            self._agent_configs_list.setCurrentRow(chosen_row)
-        elif self._agent_configs_list.count() > 0:
-            self._agent_configs_list.setCurrentRow(0)
-        self._sync_agent_configs_actions()
-
-    def _agent_configs_selected_config_id(self) -> str:
-        item = self._agent_configs_list.currentItem()
-        if item is None:
-            return ""
-        return str(item.data(Qt.ItemDataRole.UserRole) or "").strip()
-
-    def _selected_agent_config(self) -> AgentConfig | None:
-        config_id = self._agent_configs_selected_config_id()
-        if not config_id:
-            return None
-        return self._agent_configs_by_id.get(config_id)
-
-    def _sync_agent_configs_actions(self) -> None:
-        selected = bool(self._selected_agent_config() is not None)
-        if hasattr(self, "_agent_configs_edit"):
-            self._agent_configs_edit.setEnabled(selected)
-        if hasattr(self, "_agent_configs_delete"):
-            self._agent_configs_delete.setEnabled(selected)
-
-    def _create_agent_config_row_widget(
-        self, config: AgentConfig, *, usage_counts: dict[str, int] | None = None
-    ) -> QWidget:
-        row = QWidget(self._agent_configs_list)
-        layout = QVBoxLayout(row)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(2)
-
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(0)
-
-        title = QLabel(str(getattr(config, "config_id", "") or "").strip())
-        title.setStyleSheet("font-size: 12px; font-weight: 650; color: rgba(237, 239, 245, 230);")
-
-        config_id = str(getattr(config, "config_id", "") or "").strip()
-        count = (usage_counts or {}).get(config_id, 0)
-        if count > 0:
-            usage = QLabel(f"{count} Env")
-            usage.setStyleSheet("font-size: 10px; color: rgba(129, 199, 132, 220);")
-        else:
-            usage = QLabel("0 Env")
-            usage.setStyleSheet("font-size: 10px; color: rgba(255, 183, 77, 220);")
-        usage.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-
-        title_row.addWidget(title)
-        title_row.addWidget(usage, 1)
-
-        agent_cli = str(getattr(config, "agent_cli", "") or "").strip()
-        config_dir = str(getattr(config, "config_dir", "") or "").strip()
-        cli_flags = str(getattr(config, "cli_flags", "") or "").strip()
-        agent = str(getattr(config, "agent", "") or "").strip()
-        model = str(getattr(config, "model", "") or "").strip()
-        variant = str(getattr(config, "variant", "") or "").strip()
-
-        parts = [f"Agent CLI: {agent_cli}" if agent_cli else "Agent CLI: —"]
-        if config_dir:
-            parts.append(f"Config Dir: {config_dir}")
-        if cli_flags:
-            parts.append(f"CLI Flags: {cli_flags}")
-        if agent:
-            parts.append(f"Agent: {agent}")
-        if model:
-            parts.append(f"Model: {model}")
-        if variant:
-            parts.append(f"Variant: {variant}")
-
-        detail = QLabel("\n".join(parts))
-        detail.setObjectName("SettingsPaneSubtitle")
-        detail.setWordWrap(True)
-
-        layout.addLayout(title_row)
-        layout.addWidget(detail)
-
-        return row
-
-    def _on_agent_configs_add_clicked(self) -> None:
-        overrides = get_opencode_cli_overrides()
-        dialog = AgentConfigDialog(
-            cast(QWidget, self),
-            initial_agent=overrides.get("agent", ""),
-            initial_model=overrides.get("model", ""),
-            initial_variant=overrides.get("variant", ""),
-        )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        config = dialog.agent_config()
-        if config is None:
-            return
-        try:
-            save_agent_config(self._resolve_state_path(), config)
-        except Exception as exc:
-            QMessageBox.warning(cast(QWidget, self), "Save failed", str(exc))
-            return
-        self._refresh_agent_configs_list(select_config_id=str(config.config_id or ""))
-
-    def _on_agent_configs_edit_clicked(self) -> None:
-        selected = self._selected_agent_config()
-        if selected is None:
-            return
-        dialog = AgentConfigDialog(cast(QWidget, self), config=selected)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        updated = dialog.agent_config()
-        if updated is None:
-            return
-        try:
-            save_agent_config(self._resolve_state_path(), updated)
-        except Exception as exc:
-            QMessageBox.warning(cast(QWidget, self), "Save failed", str(exc))
-            return
-        self._refresh_agent_configs_list(select_config_id=str(updated.config_id or ""))
-
-    def _on_agent_configs_delete_clicked(self) -> None:
-        selected = self._selected_agent_config()
-        if selected is None:
-            return
-        config_id = str(getattr(selected, "config_id", "") or "").strip()
-        if not config_id:
-            return
-
-        state_path = self._resolve_state_path()
-        referenced: list[str] = []
-        try:
-            referenced = find_envs_referencing_config(state_path, config_id)
-        except Exception:
-            referenced = []
-
-        referenced = [str(item or "").strip() for item in referenced if str(item or "").strip()]
-        referenced.sort(key=str.casefold)
-
-        if referenced:
-            prompt = (
-                f"This config is referenced by {len(referenced)} environment(s): {', '.join(referenced)}\n\n"
-                "Deleting it will remove this config ID from those environments."
-            )
-            result = QMessageBox.warning(
-                cast(QWidget, self),
-                "Delete agent config?",
-                prompt,
-                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
-            )
-            if result != QMessageBox.StandardButton.Ok:
-                return
-
-        try:
-            delete_agent_config(state_path, config_id)
-        except Exception as exc:
-            QMessageBox.warning(cast(QWidget, self), "Delete failed", str(exc))
-            return
-        self._refresh_agent_configs_list()
 
     def _create_page(self, spec: _SettingsPaneSpec) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget()

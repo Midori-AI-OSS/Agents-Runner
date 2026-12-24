@@ -4,8 +4,8 @@ import tempfile
 
 from typing import Any
 
-from agents_runner.agent_configs.storage import load_agent_configs
 from agents_runner.persistence import default_state_path
+from agents_runner.agent_configs.config_loading import load_agent_configs
 
 from .model import Environment
 from .paths import default_data_dir

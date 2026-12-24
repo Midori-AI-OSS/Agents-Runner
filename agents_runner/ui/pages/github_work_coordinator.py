@@ -1,31 +1,33 @@
 from __future__ import annotations
 
-import threading
 import time
+import threading
 
-from dataclasses import dataclass
-from dataclasses import replace
 from typing import Any, cast
+from dataclasses import replace
+from dataclasses import dataclass
 
-from PySide6.QtCore import QObject
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Signal
+from PySide6.QtCore import QObject
+from midori_ai_logger import MidoriAiLogger
 
 from agents_runner.environments import Environment
-from agents_runner.environments import GitHubRepoContext
-from agents_runner.environments import resolve_environment_github_repo
+from agents_runner.gh.rate_limiter import Priority
+from agents_runner.gh.git_ops import parse_github_url
 from agents_runner.gh.work_items import GitHubWorkItem
+from agents_runner.environments import GitHubRepoContext
 from agents_runner.gh.work_items import list_open_issues
 from agents_runner.gh.work_items import list_open_pull_requests
-from agents_runner.gh.rate_limiter import Priority
-from agents_runner.gh.rate_limiter import push_priority
 from agents_runner.gh.polling_state import get_polling_state_store
+from agents_runner.environments import resolve_environment_github_repo
+from agents_runner.ui.pages.github_work_polling import GitHubWorkPoller
 from agents_runner.ui.pages.github_auto_review import AutoReviewCollector
-from agents_runner.ui.pages.github_auto_review import mention_item_key
-from agents_runner.prompts import load_prompt
-from agents_runner.prompts.github_prompting import build_default_request_line
-from agents_runner.prompts.github_prompting import build_primary_request
-from midori_ai_logger import MidoriAiLogger
+from agents_runner.ui.pages.github_work_polling import GitHubWorkFetchResult
+from agents_runner.ui.pages.github_work_polling import GitHubWorkPollerHooks
+from agents_runner.ui.pages.github_work_polling import GitHubWorkFetchRequest
+from agents_runner.ui.pages.github_work_auto_review import GitHubWorkAutoReviewHooks
+from agents_runner.ui.pages.github_work_auto_review import GitHubWorkAutoReviewDispatcher
 
 logger = MidoriAiLogger(channel=None, name=__name__)
 
@@ -40,6 +42,7 @@ class GitHubWorkCacheEntry:
     fetched_at: float
     expires_at: float
     refreshing: bool = False
+    auth_scope: str | None = None
 
 
 class GitHubWorkCoordinator(QObject):
@@ -47,20 +50,27 @@ class GitHubWorkCoordinator(QObject):
     auto_review_requested = Signal(str, object)
     task_completed = Signal(str)
 
-    _fetch_completed = Signal(str, str, object, object, str, object)
+    _fetch_completed = Signal(object)
     _cycle_finished = Signal()
 
     _CACHE_TTL_S = 45.0
-    _COALESCE_TIMEOUT_S = 30.0
+    _ERROR_TTL_S = 5.0
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._settings: dict[str, object] = {}
         self._settings_initialized = False
+        self._config_generation = 0
         self._environments: dict[str, Environment] = {}
+        self._environment_fingerprints: dict[str, tuple[object, ...]] = {}
+        self._environment_generations: dict[str, int] = {}
+        self._repo_context_cache: dict[str, tuple[int, GitHubRepoContext | None, float]] = {}
         self._cache: dict[tuple[str, str], GitHubWorkCacheEntry] = {}
         self._inflight_keys: set[tuple[str, str]] = set()
         self._inflight_events: dict[tuple[str, str], threading.Event] = {}
+        self._pending_forced_refresh: set[tuple[str, str]] = set()
+        self._observed_auth_scope: str | None = None
+        self._has_observed_auth_scope = False
 
         self._auto_review = AutoReviewCollector(
             store=get_polling_state_store(),
@@ -72,6 +82,48 @@ class GitHubWorkCoordinator(QObject):
 
         self._state_lock = threading.Lock()
         self._poll_cycle_running = False
+        self._task_dispatcher = GitHubWorkAutoReviewDispatcher(
+            GitHubWorkAutoReviewHooks(
+                collector=self._auto_review,
+                request_task=self.auto_review_requested.emit,
+                is_item_active=self._is_task_active,
+                mark_item_active=self._mark_task_active,
+            )
+        )
+
+        self._poller = GitHubWorkPoller(
+            GitHubWorkPollerHooks(
+                get_environment=self._get_environment_state,
+                resolve_repo=self._resolve_repository_context,
+                needs_refresh=self._needs_refresh,
+                is_inflight=lambda item_type, env_id: self._is_key_inflight(
+                    self._cache_key(item_type=item_type, env_id=env_id)
+                ),
+                begin_fetch=lambda item_type, env_id: self._begin_fetch(
+                    key=self._cache_key(item_type=item_type, env_id=env_id)
+                ),
+                is_current=self._is_result_current,
+                fetch_pull_requests=lambda owner, repo, limit: list_open_pull_requests(owner, repo, limit=limit),
+                fetch_issues=lambda owner, repo, limit: list_open_issues(owner, repo, limit=limit),
+                collect_auto_reviews=lambda env, context, items, is_current: self._auto_review.collect(
+                    env=env,
+                    repo_owner=context.repo_owner,
+                    repo_name=context.repo_name,
+                    items=items,
+                    is_current=is_current,
+                ),
+                apply_auto_reaction=lambda context, review: self._auto_review.apply_candidate_reaction(
+                    context.repo_owner, context.repo_name, review
+                ),
+                dispatch_auto_reviews=lambda env_id, context, reviews: self._task_dispatcher.dispatch(
+                    env_id=env_id, repo_context=context, reviews=reviews
+                ),
+                is_auth_scope_current=self._is_auth_scope_current,
+                seed_auto_reviews=self._seed_auto_reviews,
+                auth_scope_observed=self._auth_scope_observed,
+                emit_result=self._fetch_completed.emit,
+            ),
+        )
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setSingleShot(False)
@@ -87,7 +139,11 @@ class GitHubWorkCoordinator(QObject):
 
     def set_settings_data(self, settings_data: dict[str, object]) -> None:
         previous_global_polling_enabled = self.is_global_polling_enabled() if self._settings_initialized else None
-        self._settings = dict(settings_data or {})
+        updated_settings = dict(settings_data or {})
+        with self._state_lock:
+            if updated_settings != self._settings:
+                self._config_generation += 1
+            self._settings = updated_settings
         self._poll_timer.setInterval(self._poll_interval_s() * 1000)
         runtime_enable_requested = bool(
             self._settings_initialized and previous_global_polling_enabled is False and self.is_global_polling_enabled()
@@ -96,7 +152,24 @@ class GitHubWorkCoordinator(QObject):
         self._settings_initialized = True
 
     def set_environments(self, environments: dict[str, Environment]) -> None:
-        self._environments = dict(environments or {})
+        updated = dict(environments or {})
+        with self._state_lock:
+            new_fingerprints = {env_id: self._environment_fingerprint(env) for env_id, env in updated.items()}
+            changed_ids = {
+                env_id
+                for env_id in set(self._environment_fingerprints) | set(new_fingerprints)
+                if self._environment_fingerprints.get(env_id) != new_fingerprints.get(env_id)
+            }
+            self._environments = updated
+            for env_id in changed_ids:
+                self._environment_generations[env_id] = self._environment_generations.get(env_id, 0) + 1
+                self._repo_context_cache.pop(env_id, None)
+                self._pending_forced_refresh = {key for key in self._pending_forced_refresh if key[1] != env_id}
+                for key in [key for key in self._cache if key[1] == env_id]:
+                    self._cache.pop(key, None)
+            self._environment_fingerprints = new_fingerprints
+            if changed_ids:
+                self._config_generation += 1
         self._reconfigure_polling_timers()
 
     def get_cache_entry(self, *, item_type: str, env_id: str) -> GitHubWorkCacheEntry | None:
@@ -105,13 +178,7 @@ class GitHubWorkCoordinator(QObject):
             entry = self._cache.get(key)
         return entry
 
-    def request_refresh(
-        self,
-        *,
-        item_type: str,
-        env_id: str,
-        force: bool,
-    ) -> None:
+    def request_refresh(self, *, item_type: str, env_id: str, force: bool) -> None:
         normalized_env = str(env_id or "").strip()
         if not normalized_env:
             return
@@ -122,13 +189,29 @@ class GitHubWorkCoordinator(QObject):
         if not force and entry is not None and entry.expires_at > now:
             return
         if entry is not None and entry.refreshing:
+            if force:
+                with self._state_lock:
+                    self._pending_forced_refresh.add(key)
             return
         if not self._begin_fetch(key=key):
+            if force:
+                with self._state_lock:
+                    self._pending_forced_refresh.add(key)
             return
         fetch_priority = Priority.HIGH if force else Priority.LOW
+        _, env_generation = self._get_environment_state(normalized_env)
+        config_generation = self._config_generation
+        request = GitHubWorkFetchRequest(
+            item_type=normalized_type,
+            env_id=normalized_env,
+            env_generation=env_generation,
+            config_generation=config_generation,
+            force=force,
+            priority=fetch_priority,
+        )
         threading.Thread(
-            target=self._fetch_key_worker,
-            args=(normalized_type, normalized_env, fetch_priority),
+            target=self._poller.fetch_one,
+            args=(request,),
             daemon=True,
         ).start()
 
@@ -142,7 +225,7 @@ class GitHubWorkCoordinator(QObject):
             self.request_refresh(
                 item_type=normalized_type,
                 env_id=normalized_env,
-                force=True,
+                force=False,
             )
             return
         if entry.refreshing:
@@ -151,7 +234,7 @@ class GitHubWorkCoordinator(QObject):
             self.request_refresh(
                 item_type=normalized_type,
                 env_id=normalized_env,
-                force=True,
+                force=False,
             )
 
     def notify_task_completed(self, *, item_key: str) -> None:
@@ -183,7 +266,19 @@ class GitHubWorkCoordinator(QObject):
         env = self._environments.get(str(env_id or "").strip())
         if env is None:
             return False
-        return resolve_environment_github_repo(env) is not None
+        workspace_type = str(env.workspace_type or "").strip().lower()
+        target = str(env.workspace_target or "").strip()
+        if workspace_type == "mounted":
+            with self._state_lock:
+                generation = self._environment_generations.get(env.env_id, 0)
+                cached_context = self._repo_context_cache.get(env.env_id)
+            if cached_context is not None and cached_context[0] == generation and cached_context[2] > time.monotonic():
+                return cached_context[1] is not None
+            return bool(target)
+        if workspace_type != "cloned" or not target:
+            return False
+        owner, repo = parse_github_url(target)
+        return bool(owner and repo)
 
     def _reconfigure_polling_timers(self, *, start_immediately: bool = False) -> None:
         if not self.is_global_polling_enabled():
@@ -262,211 +357,9 @@ class GitHubWorkCoordinator(QObject):
 
     def _run_poll_cycle(self, env_ids: list[str]) -> None:
         try:
-            semaphore = threading.Semaphore(2)
-            workers: list[threading.Thread] = []
-            eligible_envs: list[str] = []
-
-            for env_id in env_ids:
-                pr_key = self._cache_key(item_type="pr", env_id=env_id)
-                issue_key = self._cache_key(item_type="issue", env_id=env_id)
-
-                pr_inflight = self._is_key_inflight(pr_key)
-                issue_inflight = self._is_key_inflight(issue_key)
-
-                if pr_inflight or issue_inflight:
-                    if pr_inflight and not self._wait_for_inflight(pr_key, timeout_s=self._COALESCE_TIMEOUT_S):
-                        logger.rprint(
-                            f"[github-poll] coalesce timeout for pr key env={env_id}, skipping this cycle",
-                            mode="warn",
-                        )
-                    if issue_inflight and not self._wait_for_inflight(issue_key, timeout_s=self._COALESCE_TIMEOUT_S):
-                        logger.rprint(
-                            f"[github-poll] coalesce timeout for issue key env={env_id}, skipping this cycle",
-                            mode="warn",
-                        )
-                    continue
-
-                eligible_envs.append(env_id)
-
-            repo_groups: dict[str, list[tuple[str, GitHubRepoContext]]] = {}
-            unresolved_envs: list[str] = []
-            for env_id in eligible_envs:
-                repo_context = resolve_environment_github_repo(self._environments.get(env_id))
-                if repo_context is None:
-                    unresolved_envs.append(env_id)
-                    continue
-                repo_slug = f"{repo_context.repo_owner.lower()}/{repo_context.repo_name.lower()}"
-                repo_groups.setdefault(repo_slug, []).append((env_id, repo_context))
-
-            worker_groups: list[list[tuple[str, GitHubRepoContext]] | list[str]] = [
-                *repo_groups.values(),
-                *[[env_id] for env_id in unresolved_envs],
-            ]
-            for index, group in enumerate(worker_groups):
-                semaphore.acquire()
-                if group and isinstance(group[0], tuple):
-                    worker = threading.Thread(
-                        target=self._poll_repository_group_worker,
-                        args=(cast(list[tuple[str, GitHubRepoContext]], group), semaphore),
-                        daemon=True,
-                    )
-                else:
-                    env_id = cast(list[str], group)[0]
-                    worker = threading.Thread(
-                        target=self._poll_environment_bundle_worker,
-                        args=(env_id, semaphore),
-                        daemon=True,
-                    )
-                worker.start()
-                workers.append(worker)
-                if index < len(worker_groups) - 1:
-                    time.sleep(2.0)
-
-            for worker in workers:
-                worker.join()
+            self._poller.run_cycle(env_ids, config_generation=self._config_generation)
         finally:
             self._cycle_finished.emit()
-
-    def _poll_repository_group_worker(
-        self,
-        env_contexts: list[tuple[str, GitHubRepoContext]],
-        semaphore: threading.Semaphore,
-    ) -> None:
-        try:
-            with push_priority(Priority.LOW):
-                for item_type in ("pr", "issue"):
-                    keys = [
-                        (env_id, context)
-                        for env_id, context in env_contexts
-                        if self._begin_fetch(key=self._cache_key(item_type=item_type, env_id=env_id))
-                    ]
-                    if not keys:
-                        continue
-
-                    items: list[GitHubWorkItem] = []
-                    fetch_error = ""
-                    reviews_by_env: dict[str, list[dict[str, object]]] = {}
-                    errors_by_env: dict[str, str] = {}
-                    try:
-                        repo_owner = env_contexts[0][1].repo_owner
-                        repo_name = env_contexts[0][1].repo_name
-                        if item_type == "pr":
-                            items = list_open_pull_requests(repo_owner, repo_name, limit=30)
-                        else:
-                            items = list_open_issues(repo_owner, repo_name, limit=30)
-
-                        if not self._auto_review_seeded:
-                            with self._state_lock:
-                                if not self._auto_review_seeded:
-                                    self._auto_review.seed_from_store(now_epoch=time.time())
-                                    self._auto_review_seeded = True
-                    except Exception as exc:
-                        fetch_error = str(exc)
-
-                    if not fetch_error:
-                        for env_id, context in keys:
-                            try:
-                                reviews_by_env[env_id] = self._auto_review.collect(
-                                    env=self._environments.get(env_id),
-                                    repo_owner=context.repo_owner,
-                                    repo_name=context.repo_name,
-                                    items=items,
-                                )
-                            except Exception as exc:
-                                errors_by_env[env_id] = str(exc)
-
-                    for env_id, context in keys:
-                        self._fetch_completed.emit(
-                            item_type,
-                            env_id,
-                            items,
-                            context,
-                            errors_by_env.get(env_id, fetch_error),
-                            reviews_by_env.get(env_id, []),
-                        )
-        finally:
-            semaphore.release()
-
-    def _poll_environment_bundle_worker(
-        self,
-        env_id: str,
-        semaphore: threading.Semaphore,
-    ) -> None:
-        try:
-            self._fetch_key_sync(item_type="pr", env_id=env_id)
-            self._fetch_key_sync(item_type="issue", env_id=env_id)
-        finally:
-            semaphore.release()
-
-    def _fetch_key_sync(self, *, item_type: str, env_id: str, priority: Priority = Priority.LOW) -> None:
-        normalized_type = self._normalize_item_type(item_type)
-        normalized_env = str(env_id or "").strip()
-        if not normalized_env:
-            return
-        key = self._cache_key(item_type=normalized_type, env_id=normalized_env)
-        if not self._begin_fetch(key=key):
-            return
-        self._fetch_key_worker(normalized_type, normalized_env, priority=priority)
-
-    def _fetch_key_worker(self, item_type: str, env_id: str, priority: Priority = Priority.LOW) -> None:
-        with push_priority(priority):
-            repo_context: GitHubRepoContext | None = None
-            items: list[GitHubWorkItem] = []
-            auto_reviews: list[dict[str, object]] = []
-            error = ""
-
-            try:
-                env = self._environments.get(env_id)
-                repo_context = resolve_environment_github_repo(env)
-                if repo_context is None:
-                    key = self._cache_key(item_type=item_type, env_id=env_id)
-                    if self._should_preserve_stale_cache_on_missing_repo(key=key, env=env):
-                        error = "transient repo detection unavailable"
-                    self._fetch_completed.emit(
-                        item_type,
-                        env_id,
-                        items,
-                        None,
-                        error,
-                        auto_reviews,
-                    )
-                    return
-
-                if item_type == "pr":
-                    items = list_open_pull_requests(
-                        repo_context.repo_owner,
-                        repo_context.repo_name,
-                        limit=30,
-                    )
-                else:
-                    items = list_open_issues(
-                        repo_context.repo_owner,
-                        repo_context.repo_name,
-                        limit=30,
-                    )
-
-                if not self._auto_review_seeded:
-                    with self._state_lock:
-                        if not self._auto_review_seeded:
-                            self._auto_review.seed_from_store(now_epoch=time.time())
-                            self._auto_review_seeded = True
-                auto_reviews = self._auto_review.collect(
-                    env=env,
-                    repo_owner=repo_context.repo_owner,
-                    repo_name=repo_context.repo_name,
-                    items=items,
-                )
-            except Exception as exc:
-                error = str(exc)
-
-            self._fetch_completed.emit(
-                item_type,
-                env_id,
-                items,
-                repo_context,
-                error,
-                auto_reviews,
-            )
 
     def _begin_fetch(self, *, key: tuple[str, str]) -> bool:
         with self._state_lock:
@@ -499,31 +392,15 @@ class GitHubWorkCoordinator(QObject):
         with self._state_lock:
             return key in self._inflight_keys
 
-    def _wait_for_inflight(self, key: tuple[str, str], timeout_s: float = 30.0) -> bool:
-        with self._state_lock:
-            if key not in self._inflight_keys:
-                return True
-            event = self._inflight_events.get(key)
-            if event is None:
-                event = threading.Event()
-                self._inflight_events[key] = event
-        return event.wait(timeout=timeout_s)
-
-    def _on_fetch_completed(
-        self,
-        item_type: str,
-        env_id: str,
-        items: object,
-        repo_context: object,
-        error: str,
-        auto_reviews: object,
-    ) -> None:
+    def _on_fetch_completed(self, result: object) -> None:
+        if not isinstance(result, GitHubWorkFetchResult):
+            return
+        item_type = result.item_type
+        env_id = result.env_id
         key = self._cache_key(item_type=item_type, env_id=env_id)
-        parsed_items = [item for item in (items if isinstance(items, list) else []) if isinstance(item, GitHubWorkItem)]  # pyright: ignore[reportUnknownVariableType]
-        parsed_context = repo_context if isinstance(repo_context, GitHubRepoContext) else None
-        parsed_reviews = auto_reviews if isinstance(auto_reviews, list) else []  # pyright: ignore[reportUnknownVariableType]
-
         now_s = time.time()
+        stale_result = False
+        pending_force = False
 
         with self._state_lock:
             previous = self._cache.get(key)
@@ -531,165 +408,161 @@ class GitHubWorkCoordinator(QObject):
             event = self._inflight_events.pop(key, None)
             if event is not None:
                 event.set()
+            pending_force = key in self._pending_forced_refresh
+            self._pending_forced_refresh.discard(key)
 
-            if parsed_context is None and not error:
-                new_entry = GitHubWorkCacheEntry(
-                    item_type=item_type,
-                    env_id=env_id,
-                    items=[],
-                    repo_context=None,
-                    error="",
-                    fetched_at=now_s,
-                    expires_at=now_s + self._CACHE_TTL_S,
-                    refreshing=False,
-                )
-            elif error:
-                fallback_items = list(previous.items) if previous is not None and previous.items else list(parsed_items)
-                fallback_context = (
-                    parsed_context
-                    if parsed_context is not None
-                    else (previous.repo_context if previous is not None else None)
-                )
-                new_entry = GitHubWorkCacheEntry(
-                    item_type=item_type,
-                    env_id=env_id,
-                    items=fallback_items,
-                    repo_context=fallback_context,
-                    error=str(error or "").strip(),
-                    fetched_at=now_s,
-                    expires_at=now_s + self._CACHE_TTL_S,
-                    refreshing=False,
-                )
+            current_generation = self._environment_generations.get(env_id, 0)
+            auth_scope_mismatch = result.auth_scope is not None and result.auth_scope != self._observed_auth_scope
+            if (
+                result.env_generation != current_generation
+                or result.config_generation != self._config_generation
+                or env_id not in self._environments
+                or auth_scope_mismatch
+                or (bool(result.auto_reviews) and result.auth_scope is None)
+            ):
+                stale_result = True
+                if previous is not None and previous.refreshing:
+                    self._cache.pop(key, None)
             else:
-                new_entry = GitHubWorkCacheEntry(
-                    item_type=item_type,
-                    env_id=env_id,
-                    items=list(parsed_items),
-                    repo_context=parsed_context,
-                    error="",
-                    fetched_at=now_s,
-                    expires_at=now_s + self._CACHE_TTL_S,
-                    refreshing=False,
+                same_scope = bool(result.auth_scope and previous and previous.auth_scope == result.auth_scope)
+                same_repo = bool(
+                    previous
+                    and previous.repo_context
+                    and result.repo_context
+                    and self._same_repo(previous.repo_context, result.repo_context)
                 )
+                if result.error:
+                    keep_previous = same_scope and (same_repo or result.repo_context is None)
+                    if keep_previous and previous is not None:
+                        items = list(result.items or previous.items)
+                    elif result.auth_scope and result.repo_context is not None:
+                        items = list(result.items)
+                    else:
+                        items = []
+                    context = result.repo_context or (
+                        previous.repo_context if keep_previous and previous is not None else None
+                    )
+                    entry = GitHubWorkCacheEntry(
+                        item_type=item_type,
+                        env_id=env_id,
+                        items=items,
+                        repo_context=context,
+                        error=str(result.error or "").strip(),
+                        fetched_at=now_s,
+                        expires_at=now_s + self._ERROR_TTL_S,
+                        auth_scope=result.auth_scope,
+                        refreshing=False,
+                    )
+                else:
+                    entry = GitHubWorkCacheEntry(
+                        item_type=item_type,
+                        env_id=env_id,
+                        items=list(result.items),
+                        repo_context=result.repo_context,
+                        error="",
+                        fetched_at=now_s,
+                        expires_at=now_s + self._CACHE_TTL_S,
+                        auth_scope=result.auth_scope,
+                        refreshing=False,
+                    )
 
-            self._cache[key] = new_entry
+                self._cache[key] = entry
 
+        if stale_result:
+            self.cache_updated.emit(item_type, env_id)
+            if pending_force:
+                self.request_refresh(item_type=item_type, env_id=env_id, force=True)
+            return
         self.cache_updated.emit(item_type, env_id)
-        self._emit_auto_reviews(
-            env_id=env_id,
-            repo_context=parsed_context,
-            reviews=parsed_reviews,
+        if pending_force:
+            self.request_refresh(item_type=item_type, env_id=env_id, force=True)
+
+    @staticmethod
+    def _same_repo(left: GitHubRepoContext, right: GitHubRepoContext) -> bool:
+        return (
+            left.repo_owner.casefold() == right.repo_owner.casefold()
+            and left.repo_name.casefold() == right.repo_name.casefold()
         )
 
-    def _should_preserve_stale_cache_on_missing_repo(self, *, key: tuple[str, str], env: Environment | None) -> bool:
-        if env is None:
-            return False
-        workspace_type = str(getattr(env, "workspace_type", "") or "").strip().lower()
-        if workspace_type != "mounted":
-            return False
+    @staticmethod
+    def _environment_fingerprint(env: Environment) -> tuple[object, ...]:
+        return (
+            env.workspace_type,
+            env.workspace_target,
+            env.github_polling_enabled,
+            env.github_poll_inactive_filter_mode,
+            env.github_poll_inactive_max_age_days,
+            tuple(env.agentsnova_trusted_users_env),
+            env.agentsnova_trusted_mode,
+            env.agentsnova_auto_review_mode,
+            env.agentsnova_auto_reactions_mode,
+            env.agentsnova_marker_comment_mode,
+        )
+
+    def _get_environment_state(self, env_id: str) -> tuple[Environment | None, int]:
         with self._state_lock:
-            previous = self._cache.get(key)
-        if previous is None:
-            return False
-        return bool(previous.items) or previous.repo_context is not None
+            return self._environments.get(env_id), self._environment_generations.get(env_id, 0)
 
-    def _emit_auto_reviews(
-        self,
-        *,
-        env_id: str,
-        repo_context: GitHubRepoContext | None,
-        reviews: list[dict[str, object]],
-    ) -> None:
-        if repo_context is None:
-            return
+    def _resolve_repository_context(self, env: Environment | None, generation: int) -> GitHubRepoContext | None:
+        if env is None:
+            return None
+        env_id = str(env.env_id or "").strip()
+        with self._state_lock:
+            cached = self._repo_context_cache.get(env_id)
+            if cached is not None and cached[0] == generation and cached[2] > time.monotonic():
+                return cached[1]
+        context = resolve_environment_github_repo(env)
+        with self._state_lock:
+            if self._environment_generations.get(env_id, 0) == generation and env_id in self._environments:
+                ttl_s = 30.0 if context is not None else 5.0
+                self._repo_context_cache[env_id] = (generation, context, time.monotonic() + ttl_s)
+        return context
 
-        repo_owner = str(repo_context.repo_owner or "")
-        repo_name = str(repo_context.repo_name or "")
+    def _needs_refresh(self, item_type: str, env_id: str) -> bool:
+        entry = self.get_cache_entry(item_type=item_type, env_id=env_id)
+        return entry is None or entry.expires_at <= time.time()
 
-        for review in reviews:
-            item_type = self._normalize_item_type(review.get("item_type"))
-            try:
-                number = int(cast(Any, review.get("number") or 0))
-            except Exception:
-                number = 0
-            if number <= 0:
-                continue
-
-            trigger_source = str(review.get("trigger_source") or "").strip().lower()
-            mention_key = str(review.get("mention_key") or "").strip()
-            if not mention_key:
-                continue
-
-            item_key = str(review.get("item_key") or "").strip()
-            if not item_key:
-                item_key = mention_item_key(
-                    repo_owner=repo_owner,
-                    repo_name=repo_name,
-                    item_type=item_type,
-                    number=number,
-                )
-
-            emit_key = (
-                f"{repo_owner.strip().lower()}/{repo_name.strip().lower()}:"
-                f"{item_type}:{number}:{trigger_source}:{mention_key}"
+    def _is_result_current(self, env_id: str, env_generation: int, config_generation: int) -> bool:
+        with self._state_lock:
+            return (
+                env_id in self._environments
+                and self._environment_generations.get(env_id, 0) == env_generation
+                and self._config_generation == config_generation
             )
 
-            repo_slug = f"{repo_owner.strip().lower()}/{repo_name.strip().lower()}"
-            if not self._auto_review.emit_decision(
-                emit_key=emit_key,
-                mention_key=mention_key,
-                repo_slug=repo_slug,
-                item_type=item_type,
-                number=number,
-                item_key=item_key,
-                is_item_active=lambda key: key in self._active_task_by_item,
-                now_epoch=time.time(),
-            ):
-                continue
+    def _seed_auto_reviews(self) -> None:
+        with self._state_lock:
+            if self._auto_review_seeded:
+                return
+            self._auto_review.seed_from_store(now_epoch=time.time())
+            self._auto_review_seeded = True
 
-            mention_text = str(review.get("mention_text") or "")
-            mention_url = str(review.get("mention_url") or "")
-            mention_author = str(review.get("mention_author") or "")
-            mention_created_at = str(review.get("mention_created_at") or "")
-            pr_head_ref = str(review.get("pr_head_ref") or "")
-            pr_base_ref = str(review.get("pr_base_ref") or "")
-            pr_head_repo_owner = str(review.get("pr_head_repo_owner") or "")
-            pr_head_repo_name = str(review.get("pr_head_repo_name") or "")
-            pr_is_cross_repo = bool(review.get("pr_is_cross_repo") or False)
+    def _auth_scope_observed(self, auth_scope: str | None) -> None:
+        changed: list[tuple[str, str]] = []
+        with self._state_lock:
+            self._observed_auth_scope = auth_scope
+            self._has_observed_auth_scope = True
+            for key, entry in list(self._cache.items()):
+                if entry.auth_scope == auth_scope:
+                    continue
+                if entry.auth_scope is None and not entry.items:
+                    continue
+                self._cache.pop(key, None)
+                changed.append(key)
+        for item_type, env_id in changed:
+            self.cache_updated.emit(item_type, env_id)
 
-            prompt = self._build_task_prompt(
-                item_type=item_type,
-                repo_owner=repo_owner,
-                repo_name=repo_name,
-                number=number,
-                url=str(review.get("url") or "").strip(),
-                title=str(review.get("title") or "").strip(),
-                mention_text=mention_text,
-            )
-            if not prompt:
-                continue
-            payload = {
-                "prompt": prompt,
-                "repo_owner": repo_owner,
-                "repo_name": repo_name,
-                "item_type": item_type,
-                "number": number,
-                "trigger_source": trigger_source,
-                "mention_source": trigger_source,
-                "mention_text": mention_text,
-                "mention_url": mention_url,
-                "mention_author": mention_author,
-                "mention_created_at": mention_created_at,
-                "mention_key": mention_key,
-                "pr_head_ref": pr_head_ref,
-                "pr_base_ref": pr_base_ref,
-                "pr_head_repo_owner": pr_head_repo_owner,
-                "pr_head_repo_name": pr_head_repo_name,
-                "pr_is_cross_repo": pr_is_cross_repo,
-            }
-            self.auto_review_requested.emit(env_id, payload)
-            with self._state_lock:
-                self._active_task_by_item[item_key] = time.time()
+    def _is_auth_scope_current(self, auth_scope: str | None) -> bool:
+        with self._state_lock:
+            return bool(auth_scope) and self._has_observed_auth_scope and self._observed_auth_scope == auth_scope
+
+    def _is_task_active(self, item_key: str) -> bool:
+        with self._state_lock:
+            return item_key in self._active_task_by_item
+
+    def _mark_task_active(self, item_key: str) -> None:
+        with self._state_lock:
+            self._active_task_by_item[item_key] = time.time()
 
     @staticmethod
     def _normalize_item_type(value: object) -> str:
@@ -699,50 +572,6 @@ class GitHubWorkCoordinator(QObject):
     @staticmethod
     def _cache_key(*, item_type: str, env_id: str) -> tuple[str, str]:
         return (str(item_type or "").strip().lower(), str(env_id or "").strip())
-
-    @staticmethod
-    def _build_task_prompt(
-        *,
-        item_type: str,
-        repo_owner: str,
-        repo_name: str,
-        number: int,
-        url: str,
-        title: str,
-        mention_text: str,
-    ) -> str:
-        normalized_item_type = str(item_type or "").strip().lower()
-        default_request = build_default_request_line(
-            item_type=normalized_item_type,
-            repo_owner=repo_owner,
-            repo_name=repo_name,
-            number=number,
-        )
-        primary_request = build_primary_request(
-            mention_text=mention_text,
-            fallback=default_request,
-        )
-
-        if normalized_item_type == "pr":
-            return load_prompt(
-                "pr_review_template",
-                REPO_OWNER=repo_owner,
-                REPO_NAME=repo_name,
-                PR_NUMBER=number,
-                PR_URL=url,
-                PR_TITLE=title,
-                PRIMARY_REQUEST=primary_request,
-            ).strip()
-
-        return load_prompt(
-            "issue_fix_template",
-            REPO_OWNER=repo_owner,
-            REPO_NAME=repo_name,
-            ISSUE_NUMBER=number,
-            ISSUE_URL=url,
-            ISSUE_TITLE=title,
-            PRIMARY_REQUEST=primary_request,
-        ).strip()
 
     def _eligible_poll_environment_ids(self) -> list[str]:
         ordered = sorted(

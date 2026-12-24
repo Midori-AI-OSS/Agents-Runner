@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from agents_runner.ui.radio import RadioController
     from agents_runner.ui.task_event_proxy import TaskEventProxy
     from agents_runner.ui.task_model import Task
+    from agents_runner.task_archives import DoneTaskArchiveSnapshot
 
 
 if TYPE_CHECKING:
@@ -69,6 +70,7 @@ if TYPE_CHECKING:
         _task_workspace_migration_thread: QThread | None
         _task_workspace_migration_worker: Any | None
         _state_path: str
+        _past_task_archive_snapshot: DoneTaskArchiveSnapshot | None
         _save_timer: QTimer
         _task_event_drain_timer: QTimer
         _watch_states: dict[str, AgentWatchState]

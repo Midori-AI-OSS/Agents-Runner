@@ -1,14 +1,17 @@
 import os
 import tempfile
 
-from typing import Any, cast
+from typing import Any
+from collections.abc import Iterable
 
 import tomli_w
 
+from .model import AgentConfig
+from .config_loading import _as_dict
+from .config_loading import load_agent_configs as load_agent_configs
 from agents_runner.persistence import load_state
 from agents_runner.persistence import strip_none_for_toml
-
-from .model import AgentConfig
+from agents_runner.environments.storage import load_environments
 
 
 def _atomic_write_state_payload(state_path: str, payload: dict[str, Any]) -> None:
@@ -29,42 +32,6 @@ def _atomic_write_state_payload(state_path: str, payload: dict[str, Any]) -> Non
                 os.unlink(tmp_path)
         except Exception:
             pass
-
-
-def _as_dict(value: object) -> dict[str, object] | None:
-    if not isinstance(value, dict):
-        return None
-    d = cast(dict[object, object], value)
-    return {str(k): v for k, v in d.items()}
-
-
-def load_agent_configs(state_path: str) -> list[AgentConfig]:
-    payload = load_state(state_path)
-    raw = payload.get("agent_configs")
-    if not isinstance(raw, list):
-        return []
-
-    configs: list[AgentConfig] = []
-    raw_items: list[object] = raw  # pyright: ignore[reportUnknownVariableType]
-    for item in raw_items:
-        item_dict = _as_dict(item)
-        if item_dict is None:
-            continue
-        config_id = str(item_dict.get("config_id") or "").strip()
-        if not config_id:
-            continue
-        configs.append(
-            AgentConfig(
-                config_id=config_id,
-                agent_cli=str(item_dict.get("agent_cli") or "").strip(),
-                config_dir=str(item_dict.get("config_dir") or "").strip(),
-                cli_flags=str(item_dict.get("cli_flags") or "").strip(),
-                agent=str(item_dict.get("agent", "") or "").strip(),
-                model=str(item_dict.get("model", "") or "").strip(),
-                variant=str(item_dict.get("variant", "") or "").strip(),
-            )
-        )
-    return configs
 
 
 def resolve_agent_config(config_id: str, agent_configs: dict[str, AgentConfig]) -> AgentConfig | None:
@@ -149,8 +116,6 @@ def find_envs_referencing_config(state_path: str, config_id: str) -> list[str]:
     if not path:
         return []
 
-    from agents_runner.environments.storage import load_environments
-
     data_dir = os.path.dirname(path) or os.getcwd()
     envs = load_environments(data_dir)
     referenced: list[str] = []
@@ -168,3 +133,30 @@ def find_envs_referencing_config(state_path: str, config_id: str) -> list[str]:
             seen.add(env_id)
 
     return referenced
+
+
+def count_envs_referencing_configs(state_path: str, config_ids: Iterable[str]) -> dict[str, int]:
+    targets = {str(config_id or "").strip() for config_id in config_ids}
+    targets.discard("")
+    counts = dict.fromkeys(targets, 0)
+    path = str(state_path or "").strip()
+    if not targets or not path:
+        return counts
+
+    data_dir = os.path.dirname(path) or os.getcwd()
+    envs = load_environments(data_dir)
+    seen: set[str] = set()
+
+    for env in envs.values():
+        env_id = str(getattr(env, "env_id", "") or "").strip()
+        if not env_id or env_id in seen:
+            continue
+        seen.add(env_id)
+
+        selection = getattr(env, "agent_selection", None)
+        agents: list[object] = selection.agents if selection is not None else []
+        referenced = {str(getattr(agent, "config_id", "") or "").strip() for agent in agents}
+        for config_id in targets.intersection(referenced):
+            counts[config_id] += 1
+
+    return counts

@@ -1,33 +1,36 @@
 from __future__ import annotations
 
-from collections.abc import Callable
-import threading
 import time
-from datetime import datetime
-from datetime import timezone
+import threading
+
 from typing import Any
 from typing import cast
+from datetime import datetime
+from datetime import timezone
+from collections.abc import Callable
+
+from midori_ai_logger import MidoriAiLogger
 
 from agents_runner.environments import Environment
-from agents_runner.gh.automation_policy import resolve_effective_auto_reactions_enabled
-from agents_runner.gh.automation_policy import resolve_effective_auto_review_enabled
-from agents_runner.gh.automation_policy import resolve_effective_inactive_filter_enabled
-from agents_runner.gh.automation_policy import resolve_effective_inactive_max_age_days
-from agents_runner.gh.polling_state import PollingStateStore
 from agents_runner.gh.work_items import GitHubComment
 from agents_runner.gh.work_items import GitHubWorkItem
-from agents_runner.gh.work_items import add_issue_comment_reaction
 from agents_runner.gh.work_items import add_issue_reaction
-from agents_runner.gh.work_items import add_pull_request_review_comment_reaction
-from agents_runner.gh.work_items import add_pull_request_review_reaction
 from agents_runner.gh.work_items import has_issue_reaction
-from agents_runner.gh.work_items import has_pull_request_review_reaction
 from agents_runner.gh.work_items import list_issue_comments
-from agents_runner.gh.work_items import list_pull_request_review_comments
+from agents_runner.gh.polling_reads import polling_api_scope
+from agents_runner.gh.polling_state import PollingStateStore
 from agents_runner.gh.work_items import list_pull_request_reviews
-from agents_runner.prompts.github_prompting import has_agentsnova_mention
+from agents_runner.gh.work_items import add_issue_comment_reaction
 from agents_runner.ui.pages.github_trust import effective_trusted_users
-from midori_ai_logger import MidoriAiLogger
+from agents_runner.gh.work_items import add_pull_request_review_reaction
+from agents_runner.gh.work_items import has_pull_request_review_reaction
+from agents_runner.gh.work_items import list_pull_request_review_comments
+from agents_runner.prompts.github_prompting import has_agentsnova_mention
+from agents_runner.gh.work_items import add_pull_request_review_comment_reaction
+from agents_runner.gh.automation_policy import resolve_effective_auto_review_enabled
+from agents_runner.gh.automation_policy import resolve_effective_inactive_max_age_days
+from agents_runner.gh.automation_policy import resolve_effective_auto_reactions_enabled
+from agents_runner.gh.automation_policy import resolve_effective_inactive_filter_enabled
 
 logger = MidoriAiLogger(channel=None, name=__name__)
 _THREAD_SCAN_LIMIT = 300
@@ -182,6 +185,7 @@ class AutoReviewCollector:
         repo_owner: str,
         repo_name: str,
         items: list[GitHubWorkItem],
+        is_current: Callable[[], bool] | None = None,
     ) -> list[dict[str, object]]:
         settings = self.settings_provider()
         repo_slug = f"{repo_owner}/{repo_name}"
@@ -189,6 +193,8 @@ class AutoReviewCollector:
         filter_enabled = resolve_effective_inactive_filter_enabled(settings=settings, env=env)
         max_age_s = resolve_effective_inactive_max_age_days(settings=settings, env=env) * 86400
         for item in items:
+            if is_current is not None and not is_current():
+                return []
             updated_at = str(getattr(item, "updated_at", "") or "")
             created_at = str(getattr(item, "created_at", "") or "")
             if self.store is not None:
@@ -218,6 +224,8 @@ class AutoReviewCollector:
 
         results: list[dict[str, object]] = []
         for item in items:
+            if is_current is not None and not is_current():
+                return results
             item_key = mention_item_key(
                 repo_owner=repo_owner, repo_name=repo_name, item_type=item.item_type, number=item.number
             )
@@ -244,6 +252,8 @@ class AutoReviewCollector:
             comments = list_issue_comments(
                 repo_owner, repo_name, issue_number=item.number, limit=_THREAD_SCAN_LIMIT, newest_first=True
             )
+            if is_current is not None and not is_current():
+                return results
             candidates: list[dict[str, object]] = []
 
             def add_comment_candidate(comment: GitHubComment, *, source: str) -> None:
@@ -272,10 +282,14 @@ class AutoReviewCollector:
                 for comment in list_pull_request_review_comments(
                     repo_owner, repo_name, pull_number=item.number, limit=_THREAD_SCAN_LIMIT, newest_first=True
                 ):
+                    if is_current is not None and not is_current():
+                        return results
                     add_comment_candidate(comment, source="review_comment")
                 for review in list_pull_request_reviews(
                     repo_owner, repo_name, pull_number=item.number, limit=_THREAD_SCAN_LIMIT, newest_first=True
                 ):
+                    if is_current is not None and not is_current():
+                        return results
                     author = str(review.author or "").strip().lower()
                     if not author or author not in trusted_users or not has_agentsnova_mention(review.body):
                         continue
@@ -327,6 +341,8 @@ class AutoReviewCollector:
                 if not mention_key or mention_key in queued_snapshot:
                     continue
                 source = str(candidate.get("source") or "").strip().lower()
+                if is_current is not None and not is_current():
+                    return results
                 try:
                     eyes = self._anchor_has_any_eyes(
                         repo_owner, repo_name, item.number, source, candidate.get("anchor_id"), candidate.get("comment")
@@ -337,6 +353,8 @@ class AutoReviewCollector:
                         message=f"[github-auto-review] skipped auto-start scans: failed to read eyes reaction anchors. first_error={exc}",
                     )
                     continue
+                if is_current is not None and not is_current():
+                    return results
                 if eyes:
                     with self._lock:
                         self.eyes_blocked[mention_key] = time.time()
@@ -356,16 +374,6 @@ class AutoReviewCollector:
                                 message=f"[github-auto-review] polling state update failed: {exc}",
                             )
                     continue
-                if auto_reactions_enabled:
-                    try:
-                        self._add_anchor_eyes_reaction(
-                            repo_owner, repo_name, item.number, source, candidate.get("anchor_id")
-                        )
-                    except Exception as exc:
-                        self._warn_once(
-                            key="auto_review_add_eyes_failed",
-                            message=f"[github-auto-review] failed to add eyes reactions during auto-start scans. first_error={exc}",
-                        )
                 results.append(
                     {
                         "item_type": item.item_type,
@@ -384,6 +392,7 @@ class AutoReviewCollector:
                         "mention_created_at": candidate.get("mention_created_at", ""),
                         "mention_url": candidate.get("mention_url", ""),
                         "item_key": item_key,
+                        "auto_reactions_enabled": auto_reactions_enabled,
                     }
                 )
                 queued_snapshot.add(mention_key)
@@ -417,12 +426,27 @@ class AutoReviewCollector:
             review_id = self._safe_positive_int(anchor_id)
             if review_id <= 0:
                 raise ValueError("invalid review anchor id")
-            return has_pull_request_review_reaction(
-                repo_owner, repo_name, pull_number=item_number, review_id=review_id, reaction="eyes"
-            )
+            with polling_api_scope():
+                return has_pull_request_review_reaction(
+                    repo_owner, repo_name, pull_number=item_number, review_id=review_id, reaction="eyes"
+                )
         if source in {"pr_body", "issue_body"}:
-            return has_issue_reaction(repo_owner, repo_name, issue_number=item_number, reaction="eyes")
+            with polling_api_scope():
+                return has_issue_reaction(repo_owner, repo_name, issue_number=item_number, reaction="eyes")
         raise ValueError(f"unsupported mention source: {source}")
+
+    def apply_candidate_reaction(self, repo_owner: str, repo_name: str, candidate: dict[str, object]) -> None:
+        item_number = self._safe_positive_int(candidate.get("number"))
+        source = str(candidate.get("trigger_source") or "").strip().lower()
+        mention_key = str(candidate.get("mention_key") or "").strip()
+        anchor_id = item_number if source in {"pr_body", "issue_body"} else mention_key.rsplit(":", 1)[-1]
+        try:
+            self._add_anchor_eyes_reaction(repo_owner, repo_name, item_number, source, anchor_id)
+        except Exception as exc:
+            self._warn_once(
+                key="auto_review_add_eyes_failed",
+                message=f"[github-auto-review] failed to add eyes reactions during auto-start scans. first_error={exc}",
+            )
 
     def _add_anchor_eyes_reaction(
         self, repo_owner: str, repo_name: str, item_number: int, source: str, anchor_id: object
@@ -431,14 +455,18 @@ class AutoReviewCollector:
         if anchor <= 0:
             raise ValueError("invalid reaction anchor id")
         if source == "issue_comment":
-            add_issue_comment_reaction(repo_owner, repo_name, comment_id=anchor, reaction="eyes")
+            with polling_api_scope():
+                add_issue_comment_reaction(repo_owner, repo_name, comment_id=anchor, reaction="eyes")
         elif source == "review_comment":
-            add_pull_request_review_comment_reaction(repo_owner, repo_name, comment_id=anchor, reaction="eyes")
+            with polling_api_scope():
+                add_pull_request_review_comment_reaction(repo_owner, repo_name, comment_id=anchor, reaction="eyes")
         elif source == "review_body":
-            add_pull_request_review_reaction(
-                repo_owner, repo_name, pull_number=item_number, review_id=anchor, reaction="eyes"
-            )
+            with polling_api_scope():
+                add_pull_request_review_reaction(
+                    repo_owner, repo_name, pull_number=item_number, review_id=anchor, reaction="eyes"
+                )
         elif source in {"pr_body", "issue_body"}:
-            add_issue_reaction(repo_owner, repo_name, issue_number=item_number, reaction="eyes")
+            with polling_api_scope():
+                add_issue_reaction(repo_owner, repo_name, issue_number=item_number, reaction="eyes")
         else:
             raise ValueError(f"unsupported mention source: {source}")

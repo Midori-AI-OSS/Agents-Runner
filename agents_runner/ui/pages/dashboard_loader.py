@@ -7,8 +7,15 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QObject
 from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject
+
+from agents_runner.task_archives import DoneTaskPage
+
+type PastTaskLoadCallback = Callable[[int, int], DoneTaskPage]
+type LoadCallback = PastTaskLoadCallback | None
+type PastTaskIndicatorCallback = Callable[[bool], None]
+type PastTaskLoaderCallbacks = tuple[PastTaskLoadCallback, PastTaskIndicatorCallback]
 
 
 class PastTaskProgressiveLoader:
@@ -22,24 +29,18 @@ class PastTaskProgressiveLoader:
     PROGRESSIVE_BATCH_SIZE = 1
     YIELD_TIME_MS = 100
 
-    def __init__(
-        self,
-        load_callback: Callable[[int, int], int],
-        indicator_callback: Callable[[bool], None],
-        parent: QObject | None = None,
-    ) -> None:
+    def __init__(self, callbacks: PastTaskLoaderCallbacks, parent: QObject | None = None) -> None:
         """Initialize the progressive loader.
 
         Args:
-            load_callback: Function(offset, limit) -> count_loaded.
-                Should load tasks and return number successfully loaded.
-            indicator_callback: Function(is_loading) -> None.
-                Called to show/hide loading indicator.
+            callbacks: Page loader and indicator-update functions.
+                Should load tasks and return the next archive cursor.
             parent: Optional parent QObject for proper Qt lifecycle.
 
         Raises:
             TypeError: If callbacks are not callable.
         """
+        load_callback, indicator_callback = callbacks
         if not callable(load_callback):
             raise TypeError("load_callback must be callable")
         if not callable(indicator_callback):
@@ -72,24 +73,23 @@ class PastTaskProgressiveLoader:
         # Load initial batch immediately for fast paint
         batch_size = initial_batch_size or self.INITIAL_BATCH_SIZE
         try:
-            loaded = self._load_callback(self._current_offset, batch_size)
-            # Validate return value
-            if not isinstance(loaded, int) or loaded < 0:  # pyright: ignore[reportUnnecessaryIsInstance]
-                loaded = 0
+            page = self._load_callback(self._current_offset, batch_size)
         except Exception:
             # Handle callback errors gracefully
-            loaded = 0
             self._has_more = False
             self._is_active = False
             self._indicator_callback(False)
             return
 
-        if loaded > 0:
-            self._current_offset += loaded
-
-        # Check if we have more to load
-        if loaded < batch_size:
+        if page.has_more and page.next_offset <= self._current_offset:
             self._has_more = False
+            self._is_active = False
+            self._indicator_callback(False)
+            return
+
+        self._current_offset = page.next_offset
+        self._has_more = page.has_more
+        if not self._has_more:
             self._is_active = False
             self._indicator_callback(False)
             return
@@ -106,10 +106,7 @@ class PastTaskProgressiveLoader:
             return
 
         try:
-            loaded = self._load_callback(self._current_offset, self.PROGRESSIVE_BATCH_SIZE)
-            # Validate return value
-            if not isinstance(loaded, int) or loaded < 0:  # pyright: ignore[reportUnnecessaryIsInstance]
-                loaded = 0
+            page = self._load_callback(self._current_offset, self.PROGRESSIVE_BATCH_SIZE)
         except Exception:
             # Handle callback errors - stop loading on error
             self._has_more = False
@@ -117,12 +114,15 @@ class PastTaskProgressiveLoader:
             self._indicator_callback(False)
             return
 
-        if loaded > 0:
-            self._current_offset += loaded
-
-        # Check if we reached the end
-        if loaded < self.PROGRESSIVE_BATCH_SIZE:
+        if page.has_more and page.next_offset <= self._current_offset:
+            self._is_active = False
             self._has_more = False
+            self._indicator_callback(False)
+            return
+
+        self._current_offset = page.next_offset
+        self._has_more = page.has_more
+        if not self._has_more:
             self._is_active = False
             self._indicator_callback(False)
             return
