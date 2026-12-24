@@ -13,12 +13,16 @@ if TYPE_CHECKING:
     import threading
     from PySide6.QtCore import QObject, QThread, QTimer, Signal
     from PySide6.QtWidgets import (
-        QComboBox,
         QCheckBox,
+        QComboBox,
+        QLabel,
         QLineEdit,
+        QPushButton,
+        QSpinBox,
         QStackedWidget,
         QToolButton,
         QVBoxLayout,
+        QWidget,
     )
     from agents_runner.core.agent.watch_state import AgentWatchState
     from agents_runner.environments import Environment
@@ -38,11 +42,12 @@ if TYPE_CHECKING:
     from agents_runner.ui.radio import RadioController
     from agents_runner.ui.task_event_proxy import TaskEventProxy
     from agents_runner.ui.task_model import Task
+    from agents_runner.task_archives import DoneTaskArchiveSnapshot
 
 
 if TYPE_CHECKING:
 
-    class MainWindowHints(QObject):
+    class MainWindowHints(QWidget):
         _settings_data: dict[str, Any]
         _environments: dict[str, Environment]
         _syncing_environment: bool
@@ -65,6 +70,7 @@ if TYPE_CHECKING:
         _task_workspace_migration_thread: QThread | None
         _task_workspace_migration_worker: Any | None
         _state_path: str
+        _past_task_archive_snapshot: DoneTaskArchiveSnapshot | None
         _save_timer: QTimer
         _task_event_drain_timer: QTimer
         _watch_states: dict[str, AgentWatchState]
@@ -85,10 +91,13 @@ if TYPE_CHECKING:
         _envs_page: EnvironmentsPage
         _settings: SettingsPage
         _tasks_page: TasksPage
-        _stack: QStackedWidget
+        _stack: QWidget
         _agent_selection_round_robin_cursor: dict[str, int]
         _fork_notice_seen: set[str]
+        _auto_review_task_to_item_key: dict[str, str]
         _current_env_name: str
+        _REMOVED_IDE_SETTINGS_KEYS: tuple[str, ...]
+        _REMOVED_LEGACY_SETTINGS_KEYS: tuple[str, ...]
 
         host_log: Signal
         host_pr_url: Signal
@@ -309,7 +318,7 @@ if TYPE_CHECKING:
         _workspace_type_combo: QComboBox
         _workspace_target: QLineEdit
         _gh_use_host_cli: QCheckBox
-        _gh_management_browse: QToolButton
+        _gh_management_browse: QPushButton
         _name: QLineEdit
         _max_agents_running: QLineEdit
         _color: QComboBox
@@ -320,6 +329,8 @@ if TYPE_CHECKING:
         _use_cross_agents: QCheckBox
         _gh_context_enabled: QCheckBox
         _github_polling_enabled: QCheckBox
+        _github_poll_inactive_filter_mode: QComboBox
+        _github_poll_inactive_max_age_days: QSpinBox
         _agentsnova_trusted_mode: QComboBox
         _agentsnova_auto_review_mode: QComboBox
         _agentsnova_auto_reactions_mode: QComboBox
@@ -386,7 +397,29 @@ if TYPE_CHECKING:
         def _animate_stack(self, *, forward: bool) -> None: ...
         def _build_navigation(self, nav_layout: QVBoxLayout) -> None: ...
         def _current_environment(self) -> Environment | None: ...
+        def _on_nav_button_clicked(self, key: str) -> None: ...
 else:
 
     class EnvironmentsPageHints:
+        pass
+
+
+if TYPE_CHECKING:
+
+    class SettingsPageHints(QObject):
+        _github_poll_interval_s: QSpinBox
+        _github_poll_inactive_filter_enabled: QCheckBox
+        _github_poll_inactive_max_age_days: QSpinBox
+        _github_poll_rate_warning_label: QLabel
+        _github_polling_enabled: QCheckBox
+        _github_poll_startup_delay_s: QSpinBox
+        _github_requests_per_second: QSpinBox
+        _github_pr_retry_interval_minutes: QSpinBox
+        _github_pr_retry_max_minutes: QSpinBox
+
+        def _refresh_github_poll_rate_warning(self, *_args: object) -> None: ...
+        def _queue_debounced_autosave(self, *_args: object) -> None: ...
+else:
+
+    class SettingsPageHints:
         pass

@@ -2,86 +2,79 @@ from __future__ import annotations
 
 import threading
 
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, cast
 
 from PySide6.QtCore import QObject
-from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt, Signal
-from PySide6.QtGui import QIntValidator, QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QSlider
+from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QSpinBox
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtWidgets import QComboBox
-from PySide6.QtWidgets import QDoubleSpinBox
 from PySide6.QtWidgets import QGridLayout
 from PySide6.QtWidgets import QHBoxLayout
-from PySide6.QtWidgets import QLabel
-from PySide6.QtWidgets import QLineEdit
-from PySide6.QtWidgets import QDialog
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QListWidget
-from PySide6.QtWidgets import QListWidgetItem
-from PySide6.QtWidgets import QPlainTextEdit
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QSizePolicy
-from PySide6.QtWidgets import QSlider
-from PySide6.QtWidgets import QSpinBox
 from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import QVBoxLayout
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QDoubleSpinBox
+from PySide6.QtWidgets import QPlainTextEdit
+from PySide6.QtWidgets import QStackedWidget
+from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt, Signal
 
+from agents_runner.ui.widgets import ArcSpinner
+from agents_runner.ui.radio import RadioController
 from agents_runner.agent_cli import normalize_agent
-from agents_runner.agent_configs.model import AgentConfig
-from agents_runner.agent_configs.storage import delete_agent_config
-from agents_runner.agent_configs.storage import find_envs_referencing_config
-from agents_runner.agent_configs.storage import load_agent_configs
-from agents_runner.agent_configs.storage import save_agent_config
+from agents_runner.ui.widgets import EdgeFadeScrollArea
+from agents_runner.environments import load_environments
 from agents_runner.agent_labels import format_agent_ui_label
+from agents_runner.ui.graphics import normalize_ui_theme_name
+from agents_runner.ui.graphics import available_ui_theme_names
+from agents_runner.terminal_apps import detect_terminal_options
+from agents_runner.ui.widgets.usage_pane import GhUsagePaneWidget
+from agents_runner.ui.widgets.theme_preview import ThemePreviewTile
 from agents_runner.agent_systems import available_agent_system_names
 from agents_runner.agent_systems import get_default_agent_system_name
-from agents_runner.environments import load_environments
 from agents_runner.environments import normalize_opencode_interactive_mode
+from agents_runner.environments.task_workspaces import scratch_drive_status
+from agents_runner.ui.dialogs.theme_preview_dialog import ThemePreviewDialog
+from agents_runner.environments.task_workspaces import (
+    ScratchDriveStatus,
+)
+from agents_runner.ui.pages.github_username_list import GitHubUsernameListWidget
+from agents_runner.environments.github_repo import resolve_environment_github_repo
+from agents_runner.ui.pages.settings_agent_configs import SettingsAgentConfigsMixin
+from agents_runner.ui.widgets.artifact_highlighter import ArtifactSyntaxHighlighter
+from agents_runner.gh.automation_policy import normalize_default_marker_comment_mode
+from agents_runner.environments.task_workspaces import (
+    SCRATCH_TASK_WORKSPACES_ROOT,
+)
+from agents_runner.environments.task_workspaces import normalize_task_workspace_location
 from agents_runner.environments.task_workspaces import (
     TASK_WORKSPACE_LOCATION_APP_DATA,
 )
 from agents_runner.environments.task_workspaces import (
-    SCRATCH_TASK_WORKSPACES_ROOT,
-)
-from agents_runner.environments.task_workspaces import (
-    ScratchDriveStatus,
-)
-from agents_runner.environments.task_workspaces import (
     TASK_WORKSPACE_LOCATION_SCRATCH_DRIVE,
 )
-from agents_runner.environments.task_workspaces import normalize_task_workspace_location
-from agents_runner.environments.task_workspaces import scratch_drive_status
-from agents_runner.terminal_apps import detect_terminal_options
 from agents_runner.ui.pages.github_trust import (
     collect_seed_usernames_for_cloned_environments,
-)
-from agents_runner.ui.pages.github_username_list import GitHubUsernameListWidget
-from agents_runner.ui.radio import RadioController
-from agents_runner.ui.dialogs.agent_config_dialog import AgentConfigDialog
-from agents_runner.cli import get_opencode_cli_overrides
-from agents_runner.ui.dialogs.theme_preview_dialog import ThemePreviewDialog
-from agents_runner.ui.graphics import available_ui_theme_names
-from agents_runner.ui.graphics import normalize_ui_theme_name
-from agents_runner.ui.widgets import EdgeFadeScrollArea
-from agents_runner.ui.widgets import ArcSpinner
-from agents_runner.ui.widgets.artifact_highlighter import ArtifactSyntaxHighlighter
-from agents_runner.ui.widgets.theme_preview import ThemePreviewTile
-from agents_runner.ui.constants import (
-    GRID_HORIZONTAL_SPACING,
-    GRID_VERTICAL_SPACING,
-    BUTTON_ROW_SPACING,
 )
 from agents_runner.ui.utils.form_helpers import (
     add_grid_row,
     configure_form_grid,
     create_stretch_row,
 )
-from agents_runner.gh.automation_policy import normalize_default_marker_comment_mode
-from agents_runner.persistence import default_state_path
+from agents_runner.ui.constants import (
+    GRID_HORIZONTAL_SPACING,
+    GRID_VERTICAL_SPACING,
+    BUTTON_ROW_SPACING,
+)
 
 
 @dataclass(frozen=True)
@@ -118,7 +111,20 @@ class _WorkspaceStatusWorker(QObject):
         self.finished.emit(self._request_id, status)
 
 
-class SettingsFormMixin:
+class SettingsFormMixin(SettingsAgentConfigsMixin):
+    if TYPE_CHECKING:
+        _pane_specs: list[_SettingsPaneSpec]
+        _nav_buttons: dict[str, QToolButton]
+        _compact_nav: QComboBox
+        _page_stack: QStackedWidget
+        _pane_index_by_key: dict[str, int]
+        move_task_workspaces_requested: Any
+
+        def _on_test_preflight(self) -> None: ...
+        def _on_nav_button_clicked(self, key: str) -> None: ...
+        def _queue_debounced_autosave(self, *_args: object) -> None: ...
+        def isVisible(self) -> bool: ...
+
     _PREFLIGHT_PRESETS_DIRNAME = "preflight-scripts"
     _PREFLIGHT_PRESET_SUFFIXES = {".sh", ".bash", ".zsh"}
 
@@ -134,6 +140,12 @@ class SettingsFormMixin:
                 key="storage",
                 title="Storage",
                 subtitle="Local task workspace storage and migration.",
+                section="General",
+            ),
+            _SettingsPaneSpec(
+                key="usage",
+                title="Usage",
+                subtitle="",
                 section="General",
             ),
             _SettingsPaneSpec(
@@ -225,35 +237,7 @@ class SettingsFormMixin:
         self._opencode_interactive_mode.addItem("Ask", "ask")
         self._opencode_interactive_mode.setToolTip("Default OpenCode launch mode for Run Interactive.")
 
-        self._agent_configs: list[AgentConfig] = []
-        self._agent_configs_by_id: dict[str, AgentConfig] = {}
-        self._agent_configs_list = QListWidget()
-        self._agent_configs_list.setToolTip("Saved agent configurations.")
-        self._agent_configs_list.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Expanding,
-        )
-        self._agent_configs_list.currentRowChanged.connect(lambda _row=0: self._sync_agent_configs_actions())
-        self._agent_configs_list.itemDoubleClicked.connect(lambda _item=None: self._on_agent_configs_edit_clicked())
-        self._agent_configs_list.setStyleSheet(
-            "QListWidget::item:selected { background-color: rgba(148, 163, 184, 50); }"
-        )
-
-        self._agent_configs_add = QToolButton()
-        self._agent_configs_add.setText("Add")
-        self._agent_configs_add.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self._agent_configs_add.clicked.connect(self._on_agent_configs_add_clicked)
-
-        self._agent_configs_edit = QToolButton()
-        self._agent_configs_edit.setText("Edit")
-        self._agent_configs_edit.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self._agent_configs_edit.clicked.connect(self._on_agent_configs_edit_clicked)
-
-        self._agent_configs_delete = QToolButton()
-        self._agent_configs_delete.setText("Delete")
-        self._agent_configs_delete.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self._agent_configs_delete.clicked.connect(self._on_agent_configs_delete_clicked)
-        self._sync_agent_configs_actions()
+        self._build_agent_config_controls()
 
         self._ui_theme = QComboBox()
         self._ui_theme.setToolTip(
@@ -335,11 +319,11 @@ class SettingsFormMixin:
         self._move_task_workspaces.setText("Move all tasks")
         self._move_task_workspaces.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self._move_task_workspaces.clicked.connect(self._on_move_task_workspaces)
-        self._move_task_workspaces.installEventFilter(self)
+        self._move_task_workspaces.installEventFilter(cast(QObject, self))
         self._task_workspace_migration_blocked = False
         self._move_task_workspaces_shift_pressed = False
         self._move_task_workspaces_shift_click_force = False
-        self._move_task_workspaces_shift_poll_timer = QTimer(self)
+        self._move_task_workspaces_shift_poll_timer = QTimer(cast(QObject, self))
         self._move_task_workspaces_shift_poll_timer.setInterval(50)
         self._move_task_workspaces_shift_poll_timer.timeout.connect(self._poll_move_task_workspaces_shift_state)
 
@@ -430,12 +414,63 @@ class SettingsFormMixin:
         self._github_polling_enabled.setToolTip(
             "When enabled, GitHub Issues/PRs poll in the background across enabled environments."
         )
-        self._github_poll_startup_delay_s = QLineEdit()
-        self._github_poll_startup_delay_s.setValidator(QIntValidator(0, 3600, self))
-        self._github_poll_startup_delay_s.setPlaceholderText("35")
-        self._github_poll_startup_delay_s.setMaximumWidth(120)
+        self._github_poll_inactive_filter_enabled = QCheckBox("Enabled")
+        self._github_poll_inactive_filter_enabled.setToolTip(
+            "Enabling it skips expensive thread/reaction scans for issues and PRs with no activity for the configured number of days."
+        )
+        self._github_poll_inactive_max_age_days = QSpinBox()
+        self._github_poll_inactive_max_age_days.setRange(1, 3650)
+        self._github_poll_inactive_max_age_days.setSuffix(" days")
+        self._github_poll_inactive_max_age_days.setValue(5)
+        self._github_poll_inactive_max_age_days.setToolTip(
+            "Items whose last activity (updatedAt) is older than this many days are skipped by the inactivity filter."
+        )
+        self._github_poll_startup_delay_s = QSpinBox()
+        self._github_poll_startup_delay_s.setRange(0, 3600)
+        self._github_poll_startup_delay_s.setSuffix(" seconds")
+        self._github_poll_startup_delay_s.setValue(35)
         self._github_poll_startup_delay_s.setToolTip(
             "Seconds to wait after app startup before beginning background GitHub polling."
+        )
+        self._github_poll_interval_s = QSpinBox()
+        self._github_poll_interval_s.setRange(5, 3600)
+        self._github_poll_interval_s.setSuffix(" seconds")
+        self._github_poll_interval_s.setValue(30)
+        self._github_poll_interval_s.setToolTip(
+            "Seconds between GitHub polling cycles across all enabled environments."
+        )
+        self._github_poll_rate_warning_label = QLabel()
+        self._github_poll_rate_warning_label.setStyleSheet("color: #ef4444; font-weight: 600;")
+        self._github_poll_rate_warning_label.setWordWrap(True)
+        self._github_poll_rate_warning_label.setVisible(False)
+        self._github_poll_rate_warning_label.setToolTip(
+            "Each poll cycle sends multiple API requests per environment capped by the max requests-per-second setting. "
+            "At this pace, the global account-wide rate limit (5,000 req/hr) could be exhausted. "
+            "Increase the polling interval, reduce the max requests-per-second, or reduce polling-enabled environments to stay within safe limits."
+        )
+        self._github_requests_per_second = QSpinBox()
+        self._github_requests_per_second.setRange(1, 10)
+        self._github_requests_per_second.setSuffix(" per second")
+        self._github_requests_per_second.setValue(2)
+        self._github_requests_per_second.setToolTip(
+            "Maximum GitHub API requests per second across all environments. "
+            "Lower values reduce rate-limit risk; higher values speed up polling and PR operations."
+        )
+        self._github_pr_retry_interval_minutes = QSpinBox()
+        self._github_pr_retry_interval_minutes.setRange(0, 60)
+        self._github_pr_retry_interval_minutes.setSuffix(" minutes")
+        self._github_pr_retry_interval_minutes.setValue(5)
+        self._github_pr_retry_interval_minutes.setToolTip(
+            "Minutes between retries when gh pr create is rate-limited after push. "
+            "Set to 0 to disable rate-limit retry loop."
+        )
+        self._github_pr_retry_max_minutes = QSpinBox()
+        self._github_pr_retry_max_minutes.setRange(0, 360)
+        self._github_pr_retry_max_minutes.setSuffix(" minutes")
+        self._github_pr_retry_max_minutes.setValue(60)
+        self._github_pr_retry_max_minutes.setToolTip(
+            "Maximum total minutes to keep retrying a rate-limited gh pr create before giving up. "
+            "Has no effect when PR retry interval is 0."
         )
         self._agentsnova_trusted_users_global = GitHubUsernameListWidget()
         self._agentsnova_trusted_users_global.setSizePolicy(
@@ -443,7 +478,7 @@ class SettingsFormMixin:
             QSizePolicy.Policy.Expanding,
         )
         self._agentsnova_trusted_users_global.set_add_button_visible(False)
-        self._add_trusted_user_global = self._agentsnova_trusted_users_global.create_add_button(self)
+        self._add_trusted_user_global = self._agentsnova_trusted_users_global.create_add_button(cast(QWidget, self))
         self._setup_github_defaults_global = QToolButton()
         self._setup_github_defaults_global.setText("Setup Defaults")
         self._setup_github_defaults_global.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
@@ -665,14 +700,7 @@ class SettingsFormMixin:
         self._register_page("agent_defaults", agent_page)
 
         agent_configs_page, agent_configs_body = self._create_page(specs_by_key["agent_configs"])
-        agent_configs_body.addWidget(self._agent_configs_list, 1)
-        agent_configs_actions = QHBoxLayout()
-        agent_configs_actions.setSpacing(BUTTON_ROW_SPACING)
-        agent_configs_actions.addWidget(self._agent_configs_add)
-        agent_configs_actions.addWidget(self._agent_configs_edit)
-        agent_configs_actions.addWidget(self._agent_configs_delete)
-        agent_configs_actions.addStretch(1)
-        agent_configs_body.addLayout(agent_configs_actions)
+        self._build_agent_configs_page(agent_configs_body)
         self._register_page("agent_configs", agent_configs_page)
 
         github_config_page, github_config_body = self._create_page(specs_by_key["github_config"])
@@ -717,8 +745,45 @@ class SettingsFormMixin:
         add_grid_row(
             github_grid,
             6,
-            QLabel("Polling startup delay (s)"),
+            QLabel("Polling interval"),
+            self._github_poll_interval_s,
+        )
+        add_grid_row(
+            github_grid,
+            7,
+            QLabel("Skip inactive issue/PR scans"),
+            self._github_poll_inactive_filter_enabled,
+        )
+        add_grid_row(
+            github_grid,
+            8,
+            QLabel("Inactive maximum age"),
+            self._github_poll_inactive_max_age_days,
+        )
+        add_grid_row(
+            github_grid,
+            9,
+            QLabel("Polling startup delay"),
             self._github_poll_startup_delay_s,
+        )
+        github_grid.addWidget(self._github_poll_rate_warning_label, 10, 0, 1, 3)
+        add_grid_row(
+            github_grid,
+            11,
+            QLabel("Max requests"),
+            self._github_requests_per_second,
+        )
+        add_grid_row(
+            github_grid,
+            12,
+            QLabel("PR retry interval"),
+            self._github_pr_retry_interval_minutes,
+        )
+        add_grid_row(
+            github_grid,
+            13,
+            QLabel("PR retry max"),
+            self._github_pr_retry_max_minutes,
         )
         github_config_body.addLayout(github_grid)
         github_config_body.addStretch(1)
@@ -821,6 +886,12 @@ class SettingsFormMixin:
             radio_body.addStretch(1)
             self._register_page("radio", radio_page)
 
+        usage_page, usage_body = self._create_page(specs_by_key["usage"])
+        self._usage_pane = GhUsagePaneWidget(usage_page)
+        usage_body.addWidget(self._usage_pane)
+        usage_body.addStretch(1)
+        self._register_page("usage", usage_page)
+
     def _build_navigation(self, nav_layout: QVBoxLayout) -> None:
         sections: dict[str, list[_SettingsPaneSpec]] = {}
         for spec in self._pane_specs:  # pyright: ignore[reportUnknownVariableType]
@@ -851,232 +922,6 @@ class SettingsFormMixin:
                 self._compact_nav.addItem(button_label, spec.key)
 
         nav_layout.addStretch(1)
-
-    def _resolve_state_path(self) -> str:
-        state_path = str(getattr(self, "_state_path", "") or "").strip()
-        if state_path:
-            return state_path
-        window = getattr(self, "window", lambda: None)()
-        state_path = str(getattr(window, "_state_path", "") or "").strip()
-        if state_path:
-            return state_path
-        return default_state_path()
-
-    def _agent_config_usage_counts(self) -> dict[str, int]:
-        state_path = self._resolve_state_path()
-        counts: dict[str, int] = {}
-        try:
-            configs = load_agent_configs(state_path)
-        except Exception:
-            configs = []
-        for cfg in configs:
-            config_id = str(getattr(cfg, "config_id", "") or "").strip()
-            if not config_id:
-                continue
-            try:
-                refs = find_envs_referencing_config(state_path, config_id)
-            except Exception:
-                refs = []
-            counts[config_id] = len(refs)
-        return counts
-
-    def _refresh_agent_configs_list(self, *, select_config_id: str = "") -> None:
-        if not hasattr(self, "_agent_configs_list"):
-            return
-
-        selected = str(select_config_id or "").strip()
-        if not selected:
-            selected = str(self._agent_configs_selected_config_id() or "").strip()
-
-        try:
-            configs = load_agent_configs(self._resolve_state_path())
-        except Exception:
-            configs = []
-        configs.sort(key=lambda cfg: str(getattr(cfg, "config_id", "") or "").lower())
-
-        self._agent_configs = list(configs)
-        self._agent_configs_by_id = {
-            str(cfg.config_id or "").strip(): cfg for cfg in configs if str(getattr(cfg, "config_id", "") or "").strip()
-        }
-
-        usage_counts = self._agent_config_usage_counts()
-
-        self._agent_configs_list.clear()
-        if not configs:
-            empty = QListWidgetItem("No agent configs saved.")
-            empty.setFlags(Qt.ItemFlag.NoItemFlags)
-            self._agent_configs_list.addItem(empty)
-            self._sync_agent_configs_actions()
-            return
-
-        chosen_row = -1
-        for index, cfg in enumerate(configs):
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, str(cfg.config_id or ""))
-            widget = self._create_agent_config_row_widget(cfg, usage_counts=usage_counts)
-            item.setSizeHint(widget.sizeHint())
-            self._agent_configs_list.addItem(item)
-            self._agent_configs_list.setItemWidget(item, widget)
-            if selected and str(cfg.config_id or "").strip() == selected:
-                chosen_row = index
-
-        if chosen_row >= 0:
-            self._agent_configs_list.setCurrentRow(chosen_row)
-        elif self._agent_configs_list.count() > 0:
-            self._agent_configs_list.setCurrentRow(0)
-        self._sync_agent_configs_actions()
-
-    def _agent_configs_selected_config_id(self) -> str:
-        item = self._agent_configs_list.currentItem()
-        if item is None:
-            return ""
-        return str(item.data(Qt.ItemDataRole.UserRole) or "").strip()
-
-    def _selected_agent_config(self) -> AgentConfig | None:
-        config_id = self._agent_configs_selected_config_id()
-        if not config_id:
-            return None
-        return self._agent_configs_by_id.get(config_id)
-
-    def _sync_agent_configs_actions(self) -> None:
-        selected = bool(self._selected_agent_config() is not None)
-        if hasattr(self, "_agent_configs_edit"):
-            self._agent_configs_edit.setEnabled(selected)
-        if hasattr(self, "_agent_configs_delete"):
-            self._agent_configs_delete.setEnabled(selected)
-
-    def _create_agent_config_row_widget(
-        self, config: AgentConfig, *, usage_counts: dict[str, int] | None = None
-    ) -> QWidget:
-        row = QWidget(self._agent_configs_list)
-        layout = QVBoxLayout(row)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(2)
-
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(0)
-
-        title = QLabel(str(getattr(config, "config_id", "") or "").strip())
-        title.setStyleSheet("font-size: 12px; font-weight: 650; color: rgba(237, 239, 245, 230);")
-
-        config_id = str(getattr(config, "config_id", "") or "").strip()
-        count = (usage_counts or {}).get(config_id, 0)
-        if count > 0:
-            usage = QLabel(f"{count} Env")
-            usage.setStyleSheet("font-size: 10px; color: rgba(129, 199, 132, 220);")
-        else:
-            usage = QLabel("0 Env")
-            usage.setStyleSheet("font-size: 10px; color: rgba(255, 183, 77, 220);")
-        usage.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-
-        title_row.addWidget(title)
-        title_row.addWidget(usage, 1)
-
-        agent_cli = str(getattr(config, "agent_cli", "") or "").strip()
-        config_dir = str(getattr(config, "config_dir", "") or "").strip()
-        cli_flags = str(getattr(config, "cli_flags", "") or "").strip()
-        agent = str(getattr(config, "agent", "") or "").strip()
-        model = str(getattr(config, "model", "") or "").strip()
-        variant = str(getattr(config, "variant", "") or "").strip()
-
-        parts = [f"Agent CLI: {agent_cli}" if agent_cli else "Agent CLI: —"]
-        if config_dir:
-            parts.append(f"Config Dir: {config_dir}")
-        if cli_flags:
-            parts.append(f"CLI Flags: {cli_flags}")
-        if agent:
-            parts.append(f"Agent: {agent}")
-        if model:
-            parts.append(f"Model: {model}")
-        if variant:
-            parts.append(f"Variant: {variant}")
-
-        detail = QLabel("\n".join(parts))
-        detail.setObjectName("SettingsPaneSubtitle")
-        detail.setWordWrap(True)
-
-        layout.addLayout(title_row)
-        layout.addWidget(detail)
-
-        return row
-
-    def _on_agent_configs_add_clicked(self) -> None:
-        overrides = get_opencode_cli_overrides()
-        dialog = AgentConfigDialog(
-            self,
-            initial_agent=overrides.get("agent", ""),
-            initial_model=overrides.get("model", ""),
-            initial_variant=overrides.get("variant", ""),
-        )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        config = dialog.agent_config()
-        if config is None:
-            return
-        try:
-            save_agent_config(self._resolve_state_path(), config)
-        except Exception as exc:
-            QMessageBox.warning(self, "Save failed", str(exc))
-            return
-        self._refresh_agent_configs_list(select_config_id=str(config.config_id or ""))
-
-    def _on_agent_configs_edit_clicked(self) -> None:
-        selected = self._selected_agent_config()
-        if selected is None:
-            return
-        dialog = AgentConfigDialog(self, config=selected)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        updated = dialog.agent_config()
-        if updated is None:
-            return
-        try:
-            save_agent_config(self._resolve_state_path(), updated)
-        except Exception as exc:
-            QMessageBox.warning(self, "Save failed", str(exc))
-            return
-        self._refresh_agent_configs_list(select_config_id=str(updated.config_id or ""))
-
-    def _on_agent_configs_delete_clicked(self) -> None:
-        selected = self._selected_agent_config()
-        if selected is None:
-            return
-        config_id = str(getattr(selected, "config_id", "") or "").strip()
-        if not config_id:
-            return
-
-        state_path = self._resolve_state_path()
-        referenced: list[str] = []
-        try:
-            referenced = find_envs_referencing_config(state_path, config_id)
-        except Exception:
-            referenced = []
-
-        referenced = [str(item or "").strip() for item in referenced if str(item or "").strip()]
-        referenced.sort(key=str.casefold)
-
-        if referenced:
-            prompt = (
-                f"This config is referenced by {len(referenced)} environment(s): {', '.join(referenced)}\n\n"
-                "Deleting it will remove this config ID from those environments."
-            )
-            result = QMessageBox.warning(
-                self,
-                "Delete agent config?",
-                prompt,
-                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
-            )
-            if result != QMessageBox.StandardButton.Ok:
-                return
-
-        try:
-            delete_agent_config(state_path, config_id)
-        except Exception as exc:
-            QMessageBox.warning(self, "Delete failed", str(exc))
-            return
-        self._refresh_agent_configs_list()
 
     def _create_page(self, spec: _SettingsPaneSpec) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget()
@@ -1202,7 +1047,7 @@ class SettingsFormMixin:
         dialog = ThemePreviewDialog(
             theme_name=normalized_theme,
             theme_label=self._format_theme_label(normalized_theme),
-            parent=self,
+            parent=cast(QWidget, self),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1347,11 +1192,54 @@ class SettingsFormMixin:
                 bool(settings.get("agentsnova_auto_reactions_enabled", True))
             )
             self._github_polling_enabled.setChecked(bool(settings.get("github_polling_enabled") or False))
-            try:
-                poll_startup_delay_s = max(0, int(settings.get("github_poll_startup_delay_s", 35)))
-            except Exception:
-                poll_startup_delay_s = 35
-            self._github_poll_startup_delay_s.setText(str(poll_startup_delay_s))
+            self._github_poll_inactive_filter_enabled.setChecked(
+                bool(settings.get("github_poll_inactive_filter_enabled", True))
+            )
+            self._github_poll_inactive_max_age_days.setValue(
+                self._clamp_spin_value(
+                    settings.get("github_poll_inactive_max_age_days"), minimum=1, maximum=3650, default=5
+                )
+            )
+            self._github_poll_startup_delay_s.setValue(
+                self._clamp_spin_value(
+                    settings.get("github_poll_startup_delay_s"),
+                    minimum=0,
+                    maximum=3600,
+                    default=35,
+                )
+            )
+            self._github_poll_interval_s.setValue(
+                self._clamp_spin_value(
+                    settings.get("github_poll_interval_s"),
+                    minimum=5,
+                    maximum=3600,
+                    default=30,
+                )
+            )
+            self._github_requests_per_second.setValue(
+                self._clamp_spin_value(
+                    settings.get("github_requests_per_second"),
+                    minimum=1,
+                    maximum=10,
+                    default=2,
+                )
+            )
+            self._github_pr_retry_interval_minutes.setValue(
+                self._clamp_spin_value(
+                    settings.get("github_pr_retry_interval_minutes"),
+                    minimum=0,
+                    maximum=60,
+                    default=5,
+                )
+            )
+            self._github_pr_retry_max_minutes.setValue(
+                self._clamp_spin_value(
+                    settings.get("github_pr_retry_max_minutes"),
+                    minimum=0,
+                    maximum=360,
+                    default=60,
+                )
+            )
             trusted_users_raw = settings.get("agentsnova_trusted_users_global", [])
             trusted_users = trusted_users_raw if isinstance(trusted_users_raw, list) else []  # pyright: ignore[reportUnknownVariableType]
             self._agentsnova_trusted_users_global.set_usernames(trusted_users)
@@ -1530,11 +1418,11 @@ class SettingsFormMixin:
         self._reset_recommended_preflight_selection()
 
     def get_settings(self) -> dict[str, Any]:
-        poll_startup_delay_text = str(self._github_poll_startup_delay_s.text() or "35").strip()
-        try:
-            poll_startup_delay_s = max(0, int(poll_startup_delay_text or "35"))
-        except Exception:
-            poll_startup_delay_s = 35
+        poll_startup_delay_s = int(self._github_poll_startup_delay_s.value())
+        poll_interval_s = int(self._github_poll_interval_s.value())
+        requests_per_second = int(self._github_requests_per_second.value())
+        pr_retry_interval = int(self._github_pr_retry_interval_minutes.value())
+        pr_retry_max = int(self._github_pr_retry_max_minutes.value())
         return {
             "use": str(self._use.currentData() or get_default_agent_system_name()),
             "shell": str(self._shell.currentData() or "bash"),
@@ -1555,7 +1443,13 @@ class SettingsFormMixin:
             ),
             "agentsnova_auto_reactions_enabled": bool(self._agentsnova_auto_reactions_enabled.isChecked()),
             "github_polling_enabled": bool(self._github_polling_enabled.isChecked()),
+            "github_poll_inactive_filter_enabled": bool(self._github_poll_inactive_filter_enabled.isChecked()),
+            "github_poll_inactive_max_age_days": int(self._github_poll_inactive_max_age_days.value()),
             "github_poll_startup_delay_s": poll_startup_delay_s,
+            "github_poll_interval_s": poll_interval_s,
+            "github_requests_per_second": requests_per_second,
+            "github_pr_retry_interval_minutes": pr_retry_interval,
+            "github_pr_retry_max_minutes": pr_retry_max,
             "agentsnova_trusted_users_global": self._agentsnova_trusted_users_global.get_usernames(),
             "headless_desktop_enabled": bool(self._headless_desktop_enabled.isChecked()),
             "gpu_enabled": bool(self._gpu_enabled.isChecked()),
@@ -1756,7 +1650,7 @@ class SettingsFormMixin:
     def eventFilter(self, watched: QObject, event: QEvent, /) -> bool:
         if not self.isVisible():
             self._set_move_task_workspaces_shift_pressed(False)
-            return super().eventFilter(watched, event)  # pyright: ignore[reportUnknownVariableType]
+            return cast(Any, super()).eventFilter(watched, event)  # pyright: ignore[reportUnknownVariableType]
         if event.type() in {QEvent.Type.KeyPress, QEvent.Type.KeyRelease}:
             self._update_move_task_workspaces_shift_state(event)
         elif event.type() in {
@@ -1779,14 +1673,14 @@ class SettingsFormMixin:
                 QEvent.Type.MouseButtonRelease,
             }:
                 self._refresh_move_task_workspaces_button()
-        return super().eventFilter(watched, event)  # pyright: ignore[reportUnknownVariableType]
+        return cast(Any, super()).eventFilter(watched, event)  # pyright: ignore[reportUnknownVariableType]
 
     def keyPressEvent(self, event: QKeyEvent, /) -> None:
-        super().keyPressEvent(event)
+        cast(Any, super()).keyPressEvent(event)
         self._update_move_task_workspaces_shift_state(event)
 
     def keyReleaseEvent(self, event: QKeyEvent, /) -> None:
-        super().keyReleaseEvent(event)
+        cast(Any, super()).keyReleaseEvent(event)
         self._update_move_task_workspaces_shift_state(event)
 
     def _update_move_task_workspaces_shift_state(self, event: QEvent) -> None:
@@ -1834,6 +1728,24 @@ class SettingsFormMixin:
             self._queue_debounced_autosave()
         except Exception:
             pass
+
+    def _refresh_github_poll_rate_warning(self, *_args: object) -> None:
+        environments = load_environments().values()
+        count = 0
+        for env in environments:
+            if env.github_polling_enabled and resolve_environment_github_repo(env) is not None:
+                count += 1
+        try:
+            interval = int(self._github_poll_interval_s.value())
+        except Exception:
+            interval = 30
+        if count > 10 and interval < 120:
+            self._github_poll_rate_warning_label.setText(
+                f"Warning: {count} polling-enabled environments with interval <2 min may exceed GitHub rate limits at the current pace."
+            )
+            self._github_poll_rate_warning_label.setVisible(True)
+        else:
+            self._github_poll_rate_warning_label.setVisible(False)
 
     def _refresh_terminal_options(self, *, selected_terminal_id: str) -> None:
         selected_id = str(selected_terminal_id or "").strip()

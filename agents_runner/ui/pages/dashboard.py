@@ -1,33 +1,33 @@
 from __future__ import annotations
 
-from typing import Callable
-
 from PySide6.QtCore import Qt
-from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor
-from PySide6.QtGui import QHideEvent
-from PySide6.QtGui import QLinearGradient
-from PySide6.QtGui import QPaintEvent
+from PySide6.QtCore import Signal
 from PySide6.QtGui import QPainter
+from PySide6.QtGui import QHideEvent
 from PySide6.QtGui import QShowEvent
-from PySide6.QtWidgets import QComboBox
 from PySide6.QtWidgets import QFrame
-from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QLabel
-from PySide6.QtWidgets import QLineEdit
-from PySide6.QtWidgets import QScrollArea
-from PySide6.QtWidgets import QStackedWidget
+from PySide6.QtGui import QPaintEvent
 from PySide6.QtWidgets import QTabBar
+from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QComboBox
+from PySide6.QtWidgets import QLineEdit
+from PySide6.QtGui import QLinearGradient
+from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtWidgets import QScrollArea
 from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import QVBoxLayout
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QStackedWidget
 
+from agents_runner.ui.task_model import Task
+from agents_runner.task_archives import DoneTaskPage
 from agents_runner.environments import ALLOWED_STAINS
 from agents_runner.ui.lucide_icons import lucide_icon
+from agents_runner.ui.pages.dashboard_row import TaskRow
+from agents_runner.ui.pages.dashboard_loader import LoadCallback
 from agents_runner.ui.pages.dashboard_animations import PastTaskAnimator
 from agents_runner.ui.pages.dashboard_loader import PastTaskProgressiveLoader
-from agents_runner.ui.pages.dashboard_row import TaskRow
-from agents_runner.ui.task_model import Task
 
 
 class _DashboardScrim(QWidget):
@@ -78,12 +78,7 @@ class DashboardPage(QWidget):
     clean_old_requested = Signal()
     task_discard_requested = Signal(str)
 
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        *,
-        load_past_batch_callback: Callable[[int, int], int] | None = None,
-    ) -> None:
+    def __init__(self, parent: QWidget | None = None, *, load_past_batch_callback: LoadCallback = None) -> None:
         super().__init__(parent)
         self._selected_task_id: str | None = None
         self._filter_text_tokens: list[str] = []
@@ -189,7 +184,7 @@ class DashboardPage(QWidget):
 
         self._scroll_active = QScrollArea()
         self._scroll_active.setWidgetResizable(True)
-        self._scroll_active.setFrameShape(QScrollArea.NoFrame)
+        self._scroll_active.setFrameShape(QScrollArea.Shape.NoFrame)
         self._scroll_active.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll_active.setObjectName("TaskScroll")
 
@@ -209,7 +204,7 @@ class DashboardPage(QWidget):
 
         self._scroll_past = QScrollArea()
         self._scroll_past.setWidgetResizable(True)
-        self._scroll_past.setFrameShape(QScrollArea.NoFrame)
+        self._scroll_past.setFrameShape(QScrollArea.Shape.NoFrame)
         self._scroll_past.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll_past.setObjectName("TaskScroll")
 
@@ -247,8 +242,7 @@ class DashboardPage(QWidget):
 
         # Initialize progressive loader
         self._past_loader = PastTaskProgressiveLoader(
-            load_callback=self._request_load_batch,
-            indicator_callback=self._set_loading_indicator_visible,
+            callbacks=(self._request_load_batch, self._set_loading_indicator_visible),
             parent=self,  # Add parent for proper Qt lifecycle
         )
 
@@ -415,7 +409,7 @@ class DashboardPage(QWidget):
                 if self._selected_task_id == task_id:
                     self._selected_task_id = None
 
-    def _request_load_batch(self, offset: int, limit: int) -> int:
+    def _request_load_batch(self, offset: int, limit: int) -> DoneTaskPage:
         """Request loading a batch of past tasks.
 
         This is called by the progressive loader. It calls the callback
@@ -426,11 +420,11 @@ class DashboardPage(QWidget):
             limit: Maximum number of tasks to load.
 
         Returns:
-            Number of tasks actually loaded.
+            Loaded task payloads and the next archive cursor.
         """
         if self._load_past_batch_callback is not None:
             return self._load_past_batch_callback(offset, limit)
-        return 0
+        return DoneTaskPage(payloads=[], next_offset=offset, has_more=False)
 
     def _set_loading_indicator_visible(self, visible: bool) -> None:
         """Show or hide the loading indicator.

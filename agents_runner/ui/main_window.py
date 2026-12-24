@@ -2,62 +2,61 @@ from __future__ import annotations
 
 import os
 import re
-import threading
 import time
+import threading
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from PySide6.QtCore import Qt
-from PySide6.QtCore import QThread
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Signal
-from PySide6.QtGui import QCloseEvent, QImage, QResizeEvent
+from PySide6.QtCore import QThread
+from PySide6.QtWidgets import QWidget
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QMainWindow
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import QVBoxLayout
-from PySide6.QtWidgets import QWidget
-
 from PySide6.QtNetwork import QNetworkAccessManager
+from PySide6.QtGui import QCloseEvent, QImage, QResizeEvent
 
-from agents_runner.environments import Environment
-from agents_runner.persistence import default_state_path
-from agents_runner.ui.bridges import TaskRunnerBridge
-from agents_runner.ui.constants import APP_TITLE
-from agents_runner.ui.graphics import GlassRoot
-from agents_runner.ui.graphics import normalize_ui_theme_name
-from agents_runner.ui.lucide_icons import lucide_icon
-from agents_runner.ui.radio import RadioController
-from agents_runner.ui.radio.art_colors import build_dynamic_spec
-from agents_runner.ui.radio.art_colors import download_art
-from agents_runner.ui.radio.art_colors import extract_dominant_colors
-from agents_runner.ui.radio.art_colors import hash_to_style
-from agents_runner.ui.themes.dynamic.background import reset_dynamic_state
-from agents_runner.ui.themes.dynamic.background import set_art_spec as set_dynamic_art_spec
-from agents_runner.ui.pages import DashboardPage
-from agents_runner.ui.pages import EnvironmentsPage
-from agents_runner.ui.pages import NewTaskPage
-from agents_runner.ui.pages import SettingsPage
 from agents_runner.ui.pages import TasksPage
-from agents_runner.ui.pages import TaskDetailsPage
 from agents_runner.ui.task_model import Task
+from agents_runner.ui.pages import NewTaskPage
 from agents_runner.ui.widgets import GlassCard
+from agents_runner.ui.graphics import GlassRoot
+from agents_runner.ui.pages import SettingsPage
+from agents_runner.ui.constants import APP_TITLE
+from agents_runner.ui.pages import DashboardPage
+from agents_runner.environments import Environment
+from agents_runner.ui.pages import TaskDetailsPage
+from agents_runner.ui.radio import RadioController
+from agents_runner.ui.pages import EnvironmentsPage
+from agents_runner.ui.bridges import TaskRunnerBridge
+from agents_runner.ui.lucide_icons import lucide_icon
+from agents_runner.persistence import default_state_path
+from agents_runner.ui.radio.art_colors import download_art
+from agents_runner.ui.radio.art_colors import hash_to_style
+from agents_runner.ui.graphics import normalize_ui_theme_name
+from agents_runner.task_archives import DoneTaskArchiveSnapshot
+from agents_runner.ui.radio.art_colors import build_dynamic_spec
+from agents_runner.ui.radio.art_colors import extract_dominant_colors
 from agents_runner.ui.widgets.radio_control import RadioControlWidget
-
 from agents_runner.ui.main_window_capacity import MainWindowCapacityMixin
-from agents_runner.ui.main_window_dashboard import MainWindowDashboardMixin
-from agents_runner.ui.main_window_auto_review import MainWindowAutoReviewMixin
-from agents_runner.ui.main_window_environment import MainWindowEnvironmentMixin
-from agents_runner.ui.main_window_navigation import MainWindowNavigationMixin
-from agents_runner.ui.main_window_persistence import MainWindowPersistenceMixin
-from agents_runner.ui.main_window_preflight import MainWindowPreflightMixin
 from agents_runner.ui.main_window_settings import MainWindowSettingsMixin
+from agents_runner.ui.themes.dynamic.background import reset_dynamic_state
+from agents_runner.ui.main_window_dashboard import MainWindowDashboardMixin
+from agents_runner.ui.main_window_preflight import MainWindowPreflightMixin
+from agents_runner.ui.main_window_navigation import MainWindowNavigationMixin
+from agents_runner.ui.main_window_auto_review import MainWindowAutoReviewMixin
 from agents_runner.ui.main_window_task_events import MainWindowTaskEventsMixin
-from agents_runner.ui.main_window_task_recovery import MainWindowTaskRecoveryMixin
 from agents_runner.ui.main_window_task_review import MainWindowTaskReviewMixin
 from agents_runner.ui.main_window_tasks_agent import MainWindowTasksAgentMixin
+from agents_runner.ui.main_window_environment import MainWindowEnvironmentMixin
+from agents_runner.ui.main_window_persistence import MainWindowPersistenceMixin
+from agents_runner.ui.main_window_task_recovery import MainWindowTaskRecoveryMixin
+from agents_runner.ui.themes.dynamic.background import set_art_spec as set_dynamic_art_spec
 from agents_runner.ui.main_window_tasks_interactive import (
     MainWindowTasksInteractiveMixin,
 )
@@ -129,7 +128,12 @@ class MainWindow(  # pyright: ignore[reportIncompatibleMethodOverride]
             "github_write_confirmation_mode": "always",
             "github_poll_interval_s": 30,
             "github_polling_enabled": False,
+            "github_poll_inactive_filter_enabled": True,
+            "github_poll_inactive_max_age_days": 5,
             "github_poll_startup_delay_s": 35,
+            "github_pr_retry_interval_minutes": 5,
+            "github_pr_retry_max_minutes": 60,
+            "github_requests_per_second": 2,
             "agentsnova_auto_review_enabled": True,
             "agentsnova_auto_marker_comments_mode": "keep",
             "agentsnova_auto_reactions_enabled": True,
@@ -164,6 +168,7 @@ class MainWindow(  # pyright: ignore[reportIncompatibleMethodOverride]
         self._task_workspace_migration_thread: QThread | None = None
         self._task_workspace_migration_worker: object | None = None
         self._state_path = default_state_path()
+        self._past_task_archive_snapshot: DoneTaskArchiveSnapshot | None = None
         self._active_art_channel: str = ""
         self._active_art_url: str = ""
         self._has_dynamic_spec: bool = False
@@ -604,7 +609,7 @@ class MainWindow(  # pyright: ignore[reportIncompatibleMethodOverride]
             return
         self._size_cleanup_popup_shown_this_session = True
 
-        threshold_gb = int(self._settings_data.get("task_workspace_cleanup_size_threshold_gb", 50))
+        threshold_gb = int(cast(Any, self._settings_data.get("task_workspace_cleanup_size_threshold_gb", 50)))
 
         msg_box = QMessageBox(self)
         msg_box.setIcon(QMessageBox.Icon.Information)
