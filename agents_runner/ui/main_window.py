@@ -169,6 +169,7 @@ class MainWindow(  # pyright: ignore[reportIncompatibleMethodOverride]
         self._task_workspace_migration_thread: QThread | None = None
         self._task_workspace_migration_worker: object | None = None
         self._state_path = default_state_path()
+        self._past_task_archive_snapshot = None
         self._active_art_channel: str = ""
         self._active_art_url: str = ""
         self._has_dynamic_spec: bool = False

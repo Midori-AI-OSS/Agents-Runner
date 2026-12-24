@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 
 from agents_runner.environments import ALLOWED_STAINS
+from agents_runner.task_archives import DoneTaskPage
 from agents_runner.ui.lucide_icons import lucide_icon
 from agents_runner.ui.pages.dashboard_animations import PastTaskAnimator
 from agents_runner.ui.pages.dashboard_loader import PastTaskProgressiveLoader
@@ -82,7 +83,7 @@ class DashboardPage(QWidget):
         self,
         parent: QWidget | None = None,
         *,
-        load_past_batch_callback: Callable[[int, int], int] | None = None,
+        load_past_batch_callback: Callable[[int, int], DoneTaskPage] | None = None,
     ) -> None:
         super().__init__(parent)
         self._selected_task_id: str | None = None
@@ -415,7 +416,7 @@ class DashboardPage(QWidget):
                 if self._selected_task_id == task_id:
                     self._selected_task_id = None
 
-    def _request_load_batch(self, offset: int, limit: int) -> int:
+    def _request_load_batch(self, offset: int, limit: int) -> DoneTaskPage:
         """Request loading a batch of past tasks.
 
         This is called by the progressive loader. It calls the callback
@@ -426,11 +427,11 @@ class DashboardPage(QWidget):
             limit: Maximum number of tasks to load.
 
         Returns:
-            Number of tasks actually loaded.
+            Loaded task payloads and the next archive cursor.
         """
         if self._load_past_batch_callback is not None:
             return self._load_past_batch_callback(offset, limit)
-        return 0
+        return DoneTaskPage(payloads=[], next_offset=offset, has_more=False)
 
     def _set_loading_indicator_visible(self, visible: bool) -> None:
         """Show or hide the loading indicator.
