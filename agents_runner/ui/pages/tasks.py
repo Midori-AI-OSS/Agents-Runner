@@ -559,9 +559,9 @@ class TasksPage(QWidget):
         with QSignalBlocker(self._new_task):
             self._new_task.set_environment_id(self._active_env_id)
 
+        self._github_work_coordinator.set_environments(self._environments)
         self._prs.set_environments(self._environments, self._active_env_id)
         self._issues.set_environments(self._environments, self._active_env_id)
-        self._github_work_coordinator.set_environments(self._environments)
 
         self._sync_visibility_for_active_environment()
 

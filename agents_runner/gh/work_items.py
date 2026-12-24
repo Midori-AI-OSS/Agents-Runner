@@ -10,6 +10,9 @@ from typing import cast
 
 from .auth import resolve_authenticated_login
 from .errors import GhManagementError
+from .polling_reads import LIST_TTL_S
+from .polling_reads import THREAD_TTL_S
+from .polling_reads import read_polling_value
 from .process import run_gh
 
 AUTO_REVIEW_MARKER_TOKEN = "<!-- midori-ai-agents-runner-auto-review-marker -->"
@@ -428,6 +431,20 @@ def list_open_pull_requests(
     limit: int = 30,
 ) -> list[GitHubWorkItem]:
     repo = _repo_full_name(repo_owner, repo_name)
+    return read_polling_value(
+        key=("open-prs", repo.lower(), max(1, int(limit))),
+        loader=lambda: _list_open_pull_requests_uncached(repo_owner, repo_name, limit=limit),
+        ttl_s=LIST_TTL_S,
+    )
+
+
+def _list_open_pull_requests_uncached(
+    repo_owner: str,
+    repo_name: str,
+    *,
+    limit: int = 30,
+) -> list[GitHubWorkItem]:
+    repo = _repo_full_name(repo_owner, repo_name)
     data = run_gh_gh_json_read(
         [
             "pr",
@@ -465,6 +482,20 @@ def list_open_issues(
     limit: int = 30,
 ) -> list[GitHubWorkItem]:
     repo = _repo_full_name(repo_owner, repo_name)
+    return read_polling_value(
+        key=("open-issues", repo.lower(), max(1, int(limit))),
+        loader=lambda: _list_open_issues_uncached(repo_owner, repo_name, limit=limit),
+        ttl_s=LIST_TTL_S,
+    )
+
+
+def _list_open_issues_uncached(
+    repo_owner: str,
+    repo_name: str,
+    *,
+    limit: int = 30,
+) -> list[GitHubWorkItem]:
+    repo = _repo_full_name(repo_owner, repo_name)
     data = run_gh_gh_json_read(
         [
             "issue",
@@ -493,6 +524,32 @@ def list_open_issues(
 
 
 def list_issue_comments(
+    repo_owner: str,
+    repo_name: str,
+    *,
+    issue_number: int,
+    limit: int = 100,
+    newest_first: bool = False,
+    retry_on_transient: bool = True,
+) -> list[GitHubComment]:
+    repo = _repo_full_name(repo_owner, repo_name)
+    number = int(issue_number)
+    safe_limit = max(1, int(limit))
+    return read_polling_value(
+        key=("issue-comments", repo.lower(), number, safe_limit, bool(newest_first), bool(retry_on_transient)),
+        loader=lambda: _list_issue_comments_uncached(
+            repo_owner,
+            repo_name,
+            issue_number=number,
+            limit=safe_limit,
+            newest_first=newest_first,
+            retry_on_transient=retry_on_transient,
+        ),
+        ttl_s=THREAD_TTL_S,
+    )
+
+
+def _list_issue_comments_uncached(
     repo_owner: str,
     repo_name: str,
     *,
@@ -548,6 +605,32 @@ def list_pull_request_review_comments(
     retry_on_transient: bool = True,
 ) -> list[GitHubComment]:
     repo = _repo_full_name(repo_owner, repo_name)
+    number = int(pull_number)
+    safe_limit = max(1, int(limit))
+    return read_polling_value(
+        key=("pr-review-comments", repo.lower(), number, safe_limit, bool(newest_first), bool(retry_on_transient)),
+        loader=lambda: _list_pull_request_review_comments_uncached(
+            repo_owner,
+            repo_name,
+            pull_number=number,
+            limit=safe_limit,
+            newest_first=newest_first,
+            retry_on_transient=retry_on_transient,
+        ),
+        ttl_s=THREAD_TTL_S,
+    )
+
+
+def _list_pull_request_review_comments_uncached(
+    repo_owner: str,
+    repo_name: str,
+    *,
+    pull_number: int,
+    limit: int = 100,
+    newest_first: bool = False,
+    retry_on_transient: bool = True,
+) -> list[GitHubComment]:
+    repo = _repo_full_name(repo_owner, repo_name)
     rows = _list_api_rows_paginated(
         f"repos/{repo}/pulls/{int(pull_number)}/comments",
         limit=limit,
@@ -586,6 +669,32 @@ def list_pull_request_review_comments(
 
 
 def list_pull_request_reviews(
+    repo_owner: str,
+    repo_name: str,
+    *,
+    pull_number: int,
+    limit: int = 100,
+    newest_first: bool = False,
+    retry_on_transient: bool = True,
+) -> list[GitHubReview]:
+    repo = _repo_full_name(repo_owner, repo_name)
+    number = int(pull_number)
+    safe_limit = max(1, int(limit))
+    return read_polling_value(
+        key=("pr-reviews", repo.lower(), number, safe_limit, bool(newest_first), bool(retry_on_transient)),
+        loader=lambda: _list_pull_request_reviews_uncached(
+            repo_owner,
+            repo_name,
+            pull_number=number,
+            limit=safe_limit,
+            newest_first=newest_first,
+            retry_on_transient=retry_on_transient,
+        ),
+        ttl_s=THREAD_TTL_S,
+    )
+
+
+def _list_pull_request_reviews_uncached(
     repo_owner: str,
     repo_name: str,
     *,

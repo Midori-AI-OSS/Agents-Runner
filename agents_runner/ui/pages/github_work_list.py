@@ -430,7 +430,7 @@ class GitHubWorkListPage(QWidget):
                 self._coordinator.request_refresh(
                     item_type=self._item_type,
                     env_id=env_id,
-                    force=True,
+                    force=False,
                 )
             return
 
@@ -438,6 +438,17 @@ class GitHubWorkListPage(QWidget):
         stain = self._active_stain or str(getattr(env, "color", "slate") or "").strip().lower()
         if not stain:
             stain = "slate"
+
+        if entry.error:
+            self._log_fetch_issue_once(
+                (f"[github-{self._item_type}] Load failed for environment '{self._active_env_id}': {entry.error}"),
+                mode="error",
+            )
+            if not entry.items:
+                self._clear_rows()
+                return
+        else:
+            self._last_fetch_issue = ""
 
         if entry.repo_context is None:
             if entry.items:
@@ -450,16 +461,7 @@ class GitHubWorkListPage(QWidget):
                 )
             return
 
-        if entry.error and not entry.items:
-            self._clear_rows()
-            self._log_fetch_issue_once(
-                (f"[github-{self._item_type}] Load failed for environment '{self._active_env_id}': {entry.error}"),
-                mode="error",
-            )
-            return
-
         self._render_rows(list(entry.items), stain=stain)
-        self._last_fetch_issue = ""
         if self._pane_active:
             self._coordinator.request_refresh_if_stale(
                 item_type=self._item_type,
