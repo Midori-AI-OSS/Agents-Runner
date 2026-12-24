@@ -2,28 +2,28 @@
 
 from __future__ import annotations
 
-import json
-import hashlib
 import os
 import re
+import json
+import time
+import uuid
+import hashlib
 import sqlite3
 import tempfile
 import threading
-import time
-import uuid
 
-from dataclasses import dataclass
-from dataclasses import replace
 from enum import Enum
-from typing import Callable
 from typing import cast
+from typing import Callable
+from dataclasses import replace
+from dataclasses import dataclass
 
-from .errors import GhManagementError
 from .process import run_gh
+from .errors import GhManagementError
 from .rate_limiter import GhRateLimitPauseError
-from .rate_limiter import parse_rate_limit_seconds
-from .rate_limiter import pause_rate_limit_scope
 from .rate_limiter import push_rate_limit_scope
+from .rate_limiter import pause_rate_limit_scope
+from .rate_limiter import parse_rate_limit_seconds
 from .rate_limiter import rate_limit_pause_remaining
 from agents_runner.persistence import default_state_path
 

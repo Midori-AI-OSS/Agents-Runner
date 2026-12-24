@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-import datetime
-import enum
 import os
 import re
-import threading
+import enum
 import time
+import datetime
+import threading
 
-from collections.abc import Generator
-from contextvars import ContextVar
-from contextlib import contextmanager
 from typing import cast
-
 from typing import Callable
+from contextvars import ContextVar
+from collections.abc import Generator
+from contextlib import contextmanager
 
 from midori_ai_logger import MidoriAiLogger
 
@@ -397,10 +396,5 @@ def check_and_handle_rate_limit(args: list[str], stderr: str, stdout: str) -> No
         return
     _last_rate_limit_log[account_key] = expected_pause_until
     source = _describe_source(stderr, stdout, pause_seconds)
-    logger.info(
-        "[gh-rate-limit] account=%s host=%s pause=%.0fs source=%s",
-        "scoped" if explicit_scope is not None else login,
-        host,
-        pause_seconds,
-        source,
-    )
+    account = "scoped" if explicit_scope is not None else login
+    logger.info("[gh-rate-limit] account=%s host=%s pause=%.0fs source=%s", account, host, pause_seconds, source)

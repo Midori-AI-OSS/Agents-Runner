@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import time
 
-from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 from typing import cast
+from dataclasses import dataclass
+from collections.abc import Callable
 
 from agents_runner.environments import GitHubRepoContext
-from agents_runner.ui.pages.github_auto_review import AutoReviewCollector
 from agents_runner.ui.pages.github_auto_review import mention_item_key
+from agents_runner.ui.pages.github_auto_review import AutoReviewCollector
 from agents_runner.prompts.github_prompting import GitHubWorkItemPromptContext
 from agents_runner.prompts.github_prompting import build_github_work_item_prompt
 

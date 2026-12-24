@@ -1,20 +1,20 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Callable
+from dataclasses import dataclass
 
 from .polling_reads import LIST_TTL_S
-from .polling_reads import THREAD_TTL_S
-from .polling_reads import read_polling_value
-from .work_item_data import GitHubComment
-from .work_item_data import GitHubReview
-from .work_item_data import GitHubWorkItem
-from .work_item_data import _as_object_dict
-from .work_item_data import _as_object_list
-from .work_item_data import _parse_comment
-from .work_item_data import _parse_work_item
 from .work_item_data import _safe_int
 from .work_item_data import _safe_text
+from .polling_reads import THREAD_TTL_S
+from .work_item_data import GitHubReview
+from .work_item_data import GitHubComment
+from .work_item_data import GitHubWorkItem
+from .work_item_data import _parse_comment
+from .work_item_data import _as_object_dict
+from .work_item_data import _as_object_list
+from .work_item_data import _parse_work_item
+from .polling_reads import read_polling_value
 
 _GITHUB_API_PER_PAGE_MAX = 100
 ReadJson = Callable[..., object]

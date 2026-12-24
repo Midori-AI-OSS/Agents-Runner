@@ -1,25 +1,25 @@
 from __future__ import annotations
 
-import copy
 import os
 import sys
-import threading
+import copy
 import time
+import threading
 
-from collections import OrderedDict
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import fields
-from dataclasses import is_dataclass
+from typing import cast
+from typing import TypeVar
 from typing import Callable
 from typing import Generator
-from typing import TypeVar
-from typing import cast
+from dataclasses import fields
+from contextvars import ContextVar
+from collections import OrderedDict
+from dataclasses import is_dataclass
+from contextlib import contextmanager
 
 from .auth import GhAuthError
 from .auth import GhAuthSnapshot
-from .auth import get_gh_auth_snapshot
 from .errors import GhManagementError
+from .auth import get_gh_auth_snapshot
 from .rate_limiter import push_rate_limit_scope
 
 T = TypeVar("T")

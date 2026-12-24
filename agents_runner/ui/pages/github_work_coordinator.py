@@ -1,33 +1,33 @@
 from __future__ import annotations
 
-import threading
 import time
+import threading
 
-from dataclasses import dataclass
-from dataclasses import replace
 from typing import Any, cast
+from dataclasses import replace
+from dataclasses import dataclass
 
-from PySide6.QtCore import QObject
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Signal
+from PySide6.QtCore import QObject
+from midori_ai_logger import MidoriAiLogger
 
 from agents_runner.environments import Environment
-from agents_runner.environments import GitHubRepoContext
-from agents_runner.environments import resolve_environment_github_repo
+from agents_runner.gh.rate_limiter import Priority
 from agents_runner.gh.git_ops import parse_github_url
 from agents_runner.gh.work_items import GitHubWorkItem
+from agents_runner.environments import GitHubRepoContext
 from agents_runner.gh.work_items import list_open_issues
 from agents_runner.gh.work_items import list_open_pull_requests
-from agents_runner.gh.rate_limiter import Priority
 from agents_runner.gh.polling_state import get_polling_state_store
-from agents_runner.ui.pages.github_auto_review import AutoReviewCollector
-from agents_runner.ui.pages.github_work_auto_review import GitHubWorkAutoReviewDispatcher
-from agents_runner.ui.pages.github_work_auto_review import GitHubWorkAutoReviewHooks
-from agents_runner.ui.pages.github_work_polling import GitHubWorkFetchResult
-from agents_runner.ui.pages.github_work_polling import GitHubWorkFetchRequest
+from agents_runner.environments import resolve_environment_github_repo
 from agents_runner.ui.pages.github_work_polling import GitHubWorkPoller
+from agents_runner.ui.pages.github_auto_review import AutoReviewCollector
+from agents_runner.ui.pages.github_work_polling import GitHubWorkFetchResult
 from agents_runner.ui.pages.github_work_polling import GitHubWorkPollerHooks
-from midori_ai_logger import MidoriAiLogger
+from agents_runner.ui.pages.github_work_polling import GitHubWorkFetchRequest
+from agents_runner.ui.pages.github_work_auto_review import GitHubWorkAutoReviewHooks
+from agents_runner.ui.pages.github_work_auto_review import GitHubWorkAutoReviewDispatcher
 
 logger = MidoriAiLogger(channel=None, name=__name__)
 

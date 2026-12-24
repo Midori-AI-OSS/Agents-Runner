@@ -3,11 +3,11 @@
 import math
 import time
 
+from agents_runner.gh.auth import GhAuthError
+from agents_runner.gh.auth import GhAuthSnapshot
 from agents_runner.agent_systems.status import AgentStatus
 from agents_runner.agent_systems.status import installed_status
 from agents_runner.agent_systems.status import unknown_installed_status
-from agents_runner.gh.auth import GhAuthError
-from agents_runner.gh.auth import GhAuthSnapshot
 
 
 def github_auth_status(*, agent: str, snapshot: GhAuthSnapshot) -> AgentStatus:

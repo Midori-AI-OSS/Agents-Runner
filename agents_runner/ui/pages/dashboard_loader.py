@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QObject
 from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject
 
 from agents_runner.task_archives import DoneTaskPage
 

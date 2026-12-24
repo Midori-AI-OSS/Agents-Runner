@@ -1,15 +1,14 @@
 import os
 import tempfile
 
-from collections.abc import Iterable
 from typing import Any, cast
+from collections.abc import Iterable
 
 import tomli_w
 
+from .model import AgentConfig
 from agents_runner.persistence import load_state
 from agents_runner.persistence import strip_none_for_toml
-
-from .model import AgentConfig
 
 
 def _atomic_write_state_payload(state_path: str, payload: dict[str, Any]) -> None:

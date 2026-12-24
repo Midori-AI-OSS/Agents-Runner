@@ -3,27 +3,27 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog
-from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QListWidget
-from PySide6.QtWidgets import QListWidgetItem
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import QVBoxLayout
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QListWidgetItem
 
-from agents_runner.agent_configs.model import AgentConfig
-from agents_runner.agent_configs.storage import count_envs_referencing_configs
-from agents_runner.agent_configs.storage import delete_agent_config
-from agents_runner.agent_configs.storage import find_envs_referencing_config
-from agents_runner.agent_configs.storage import load_agent_configs
-from agents_runner.agent_configs.storage import save_agent_config
 from agents_runner.cli import get_opencode_cli_overrides
 from agents_runner.persistence import default_state_path
+from agents_runner.agent_configs.model import AgentConfig
 from agents_runner.ui.constants import BUTTON_ROW_SPACING
+from agents_runner.agent_configs.storage import save_agent_config
+from agents_runner.agent_configs.storage import load_agent_configs
+from agents_runner.agent_configs.storage import delete_agent_config
 from agents_runner.ui.dialogs.agent_config_dialog import AgentConfigDialog
+from agents_runner.agent_configs.storage import find_envs_referencing_config
+from agents_runner.agent_configs.storage import count_envs_referencing_configs
 
 type ConfigCounts = dict[str, int] | None
 

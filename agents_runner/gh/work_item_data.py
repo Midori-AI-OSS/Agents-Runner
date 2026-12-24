@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 from typing import cast
+from dataclasses import dataclass
 
 from .errors import GhManagementError
 

@@ -2,79 +2,79 @@ from __future__ import annotations
 
 import threading
 
-from dataclasses import dataclass
 from pathlib import Path
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from PySide6.QtCore import QObject
-from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt, Signal
-from PySide6.QtGui import QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication
-from PySide6.QtWidgets import QCheckBox
-from PySide6.QtWidgets import QComboBox
-from PySide6.QtWidgets import QDoubleSpinBox
-from PySide6.QtWidgets import QGridLayout
-from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QLabel
 from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QSlider
+from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QSpinBox
+from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QComboBox
+from PySide6.QtWidgets import QGridLayout
+from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QPlainTextEdit
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QSizePolicy
-from PySide6.QtWidgets import QSlider
-from PySide6.QtWidgets import QSpinBox
-from PySide6.QtWidgets import QStackedWidget
 from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import QVBoxLayout
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QDoubleSpinBox
+from PySide6.QtWidgets import QPlainTextEdit
+from PySide6.QtWidgets import QStackedWidget
+from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt, Signal
 
+from agents_runner.ui.widgets import ArcSpinner
+from agents_runner.ui.radio import RadioController
 from agents_runner.agent_cli import normalize_agent
+from agents_runner.ui.widgets import EdgeFadeScrollArea
+from agents_runner.environments import load_environments
 from agents_runner.agent_labels import format_agent_ui_label
+from agents_runner.ui.graphics import normalize_ui_theme_name
+from agents_runner.ui.graphics import available_ui_theme_names
+from agents_runner.terminal_apps import detect_terminal_options
+from agents_runner.ui.widgets.usage_pane import GhUsagePaneWidget
+from agents_runner.ui.widgets.theme_preview import ThemePreviewTile
 from agents_runner.agent_systems import available_agent_system_names
 from agents_runner.agent_systems import get_default_agent_system_name
-from agents_runner.environments import load_environments
 from agents_runner.environments import normalize_opencode_interactive_mode
+from agents_runner.environments.task_workspaces import scratch_drive_status
+from agents_runner.ui.dialogs.theme_preview_dialog import ThemePreviewDialog
+from agents_runner.environments.task_workspaces import (
+    ScratchDriveStatus,
+)
+from agents_runner.ui.pages.github_username_list import GitHubUsernameListWidget
 from agents_runner.environments.github_repo import resolve_environment_github_repo
+from agents_runner.ui.pages.settings_agent_configs import SettingsAgentConfigsMixin
+from agents_runner.ui.widgets.artifact_highlighter import ArtifactSyntaxHighlighter
+from agents_runner.gh.automation_policy import normalize_default_marker_comment_mode
+from agents_runner.environments.task_workspaces import (
+    SCRATCH_TASK_WORKSPACES_ROOT,
+)
+from agents_runner.environments.task_workspaces import normalize_task_workspace_location
 from agents_runner.environments.task_workspaces import (
     TASK_WORKSPACE_LOCATION_APP_DATA,
 )
 from agents_runner.environments.task_workspaces import (
-    SCRATCH_TASK_WORKSPACES_ROOT,
-)
-from agents_runner.environments.task_workspaces import (
-    ScratchDriveStatus,
-)
-from agents_runner.environments.task_workspaces import (
     TASK_WORKSPACE_LOCATION_SCRATCH_DRIVE,
 )
-from agents_runner.environments.task_workspaces import normalize_task_workspace_location
-from agents_runner.environments.task_workspaces import scratch_drive_status
-from agents_runner.terminal_apps import detect_terminal_options
 from agents_runner.ui.pages.github_trust import (
     collect_seed_usernames_for_cloned_environments,
-)
-from agents_runner.ui.pages.github_username_list import GitHubUsernameListWidget
-from agents_runner.ui.radio import RadioController
-from agents_runner.ui.dialogs.theme_preview_dialog import ThemePreviewDialog
-from agents_runner.ui.graphics import available_ui_theme_names
-from agents_runner.ui.graphics import normalize_ui_theme_name
-from agents_runner.ui.widgets import EdgeFadeScrollArea
-from agents_runner.ui.widgets import ArcSpinner
-from agents_runner.ui.widgets.artifact_highlighter import ArtifactSyntaxHighlighter
-from agents_runner.ui.widgets.theme_preview import ThemePreviewTile
-from agents_runner.ui.widgets.usage_pane import GhUsagePaneWidget
-from agents_runner.ui.constants import (
-    GRID_HORIZONTAL_SPACING,
-    GRID_VERTICAL_SPACING,
-    BUTTON_ROW_SPACING,
 )
 from agents_runner.ui.utils.form_helpers import (
     add_grid_row,
     configure_form_grid,
     create_stretch_row,
 )
-from agents_runner.gh.automation_policy import normalize_default_marker_comment_mode
-from agents_runner.ui.pages.settings_agent_configs import SettingsAgentConfigsMixin
+from agents_runner.ui.constants import (
+    GRID_HORIZONTAL_SPACING,
+    GRID_VERTICAL_SPACING,
+    BUTTON_ROW_SPACING,
+)
 
 
 @dataclass(frozen=True)

@@ -1,31 +1,31 @@
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
+from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtCore import QUrl
 from PySide6.QtCore import Signal
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QScrollArea
 from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import QVBoxLayout
-from PySide6.QtWidgets import QWidget
+from PySide6.QtGui import QDesktopServices
+from midori_ai_logger import MidoriAiLogger
 
+from agents_runner.ui.utils import stain_color
 from agents_runner.environments import Environment
-from agents_runner.environments import resolve_environment_github_repo
+from agents_runner.ui.lucide_icons import lucide_icon
 from agents_runner.gh.work_items import GitHubWorkItem
+from agents_runner.ui.pages.github_work_rows import GitHubWorkRow
+from agents_runner.environments import resolve_environment_github_repo
+from agents_runner.ui.pages.github_work_rows import GitHubWorkSkeletonRow
 from agents_runner.prompts.github_prompting import GitHubWorkItemPromptContext
 from agents_runner.prompts.github_prompting import build_github_work_item_prompt
-from agents_runner.ui.pages.github_work_coordinator import GitHubWorkCoordinator
 from agents_runner.ui.dialogs.github_workroom_dialog import GitHubWorkroomDialog
-from agents_runner.ui.lucide_icons import lucide_icon
-from agents_runner.ui.pages.github_work_rows import GitHubWorkRow
-from agents_runner.ui.pages.github_work_rows import GitHubWorkSkeletonRow
-from agents_runner.ui.utils import stain_color
-from midori_ai_logger import MidoriAiLogger
+from agents_runner.ui.pages.github_work_coordinator import GitHubWorkCoordinator
 
 logger = MidoriAiLogger(channel=None, name=__name__)
 

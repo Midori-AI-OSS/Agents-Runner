@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 
-from .errors import GhManagementError
 from .process import run_gh
+from .errors import GhManagementError
 from .work_item_data import _safe_text
 
 
