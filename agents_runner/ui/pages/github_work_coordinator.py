@@ -22,8 +22,11 @@ from agents_runner.gh.rate_limiter import Priority
 from agents_runner.gh.polling_state import get_polling_state_store
 from agents_runner.ui.pages.github_auto_review import AutoReviewCollector
 from agents_runner.ui.pages.github_work_auto_review import GitHubWorkAutoReviewDispatcher
+from agents_runner.ui.pages.github_work_auto_review import GitHubWorkAutoReviewHooks
 from agents_runner.ui.pages.github_work_polling import GitHubWorkFetchResult
+from agents_runner.ui.pages.github_work_polling import GitHubWorkFetchRequest
 from agents_runner.ui.pages.github_work_polling import GitHubWorkPoller
+from agents_runner.ui.pages.github_work_polling import GitHubWorkPollerHooks
 from midori_ai_logger import MidoriAiLogger
 
 logger = MidoriAiLogger(channel=None, name=__name__)
@@ -66,6 +69,8 @@ class GitHubWorkCoordinator(QObject):
         self._inflight_keys: set[tuple[str, str]] = set()
         self._inflight_events: dict[tuple[str, str], threading.Event] = {}
         self._pending_forced_refresh: set[tuple[str, str]] = set()
+        self._observed_auth_scope: str | None = None
+        self._has_observed_auth_scope = False
 
         self._auto_review = AutoReviewCollector(
             store=get_polling_state_store(),
@@ -78,35 +83,46 @@ class GitHubWorkCoordinator(QObject):
         self._state_lock = threading.Lock()
         self._poll_cycle_running = False
         self._task_dispatcher = GitHubWorkAutoReviewDispatcher(
-            collector=self._auto_review,
-            request_task=self.auto_review_requested.emit,
-            is_item_active=self._is_task_active,
-            mark_item_active=self._mark_task_active,
+            GitHubWorkAutoReviewHooks(
+                collector=self._auto_review,
+                request_task=self.auto_review_requested.emit,
+                is_item_active=self._is_task_active,
+                mark_item_active=self._mark_task_active,
+            )
         )
 
         self._poller = GitHubWorkPoller(
-            get_environment=self._get_environment_state,
-            resolve_repo=self._resolve_repository_context,
-            needs_refresh=self._needs_refresh,
-            is_inflight=lambda item_type, env_id: self._is_key_inflight(
-                self._cache_key(item_type=item_type, env_id=env_id)
+            GitHubWorkPollerHooks(
+                get_environment=self._get_environment_state,
+                resolve_repo=self._resolve_repository_context,
+                needs_refresh=self._needs_refresh,
+                is_inflight=lambda item_type, env_id: self._is_key_inflight(
+                    self._cache_key(item_type=item_type, env_id=env_id)
+                ),
+                begin_fetch=lambda item_type, env_id: self._begin_fetch(
+                    key=self._cache_key(item_type=item_type, env_id=env_id)
+                ),
+                is_current=self._is_result_current,
+                fetch_pull_requests=lambda owner, repo, limit: list_open_pull_requests(owner, repo, limit=limit),
+                fetch_issues=lambda owner, repo, limit: list_open_issues(owner, repo, limit=limit),
+                collect_auto_reviews=lambda env, context, items, is_current: self._auto_review.collect(
+                    env=env,
+                    repo_owner=context.repo_owner,
+                    repo_name=context.repo_name,
+                    items=items,
+                    is_current=is_current,
+                ),
+                apply_auto_reaction=lambda context, review: self._auto_review.apply_candidate_reaction(
+                    context.repo_owner, context.repo_name, review
+                ),
+                dispatch_auto_reviews=lambda env_id, context, reviews: self._task_dispatcher.dispatch(
+                    env_id=env_id, repo_context=context, reviews=reviews
+                ),
+                is_auth_scope_current=self._is_auth_scope_current,
+                seed_auto_reviews=self._seed_auto_reviews,
+                auth_scope_observed=self._auth_scope_observed,
+                emit_result=self._fetch_completed.emit,
             ),
-            begin_fetch=lambda item_type, env_id: self._begin_fetch(
-                key=self._cache_key(item_type=item_type, env_id=env_id)
-            ),
-            is_current=self._is_result_current,
-            fetch_pull_requests=lambda owner, repo, limit: list_open_pull_requests(owner, repo, limit=limit),
-            fetch_issues=lambda owner, repo, limit: list_open_issues(owner, repo, limit=limit),
-            collect_auto_reviews=lambda env, context, items, is_current: self._auto_review.collect(
-                env=env,
-                repo_owner=context.repo_owner,
-                repo_name=context.repo_name,
-                items=items,
-                is_current=is_current,
-            ),
-            seed_auto_reviews=self._seed_auto_reviews,
-            auth_scope_observed=self._auth_scope_observed,
-            emit_result=self._fetch_completed.emit,
         )
 
         self._poll_timer = QTimer(self)
@@ -162,13 +178,7 @@ class GitHubWorkCoordinator(QObject):
             entry = self._cache.get(key)
         return entry
 
-    def request_refresh(
-        self,
-        *,
-        item_type: str,
-        env_id: str,
-        force: bool,
-    ) -> None:
+    def request_refresh(self, *, item_type: str, env_id: str, force: bool) -> None:
         normalized_env = str(env_id or "").strip()
         if not normalized_env:
             return
@@ -191,16 +201,17 @@ class GitHubWorkCoordinator(QObject):
         fetch_priority = Priority.HIGH if force else Priority.LOW
         _, env_generation = self._get_environment_state(normalized_env)
         config_generation = self._config_generation
+        request = GitHubWorkFetchRequest(
+            item_type=normalized_type,
+            env_id=normalized_env,
+            env_generation=env_generation,
+            config_generation=config_generation,
+            force=force,
+            priority=fetch_priority,
+        )
         threading.Thread(
             target=self._poller.fetch_one,
-            kwargs={
-                "item_type": normalized_type,
-                "env_id": normalized_env,
-                "env_generation": env_generation,
-                "config_generation": config_generation,
-                "force": force,
-                "priority": fetch_priority,
-            },
+            args=(request,),
             daemon=True,
         ).start()
 
@@ -405,6 +416,10 @@ class GitHubWorkCoordinator(QObject):
                 result.env_generation != current_generation
                 or result.config_generation != self._config_generation
                 or env_id not in self._environments
+                or (
+                    bool(result.auto_reviews)
+                    and (result.auth_scope is None or result.auth_scope != self._observed_auth_scope)
+                )
             ):
                 stale_result = True
             else:
@@ -458,12 +473,6 @@ class GitHubWorkCoordinator(QObject):
                 self.request_refresh(item_type=item_type, env_id=env_id, force=True)
             return
         self.cache_updated.emit(item_type, env_id)
-        if not result.error:
-            self._task_dispatcher.dispatch(
-                env_id=env_id,
-                repo_context=result.repo_context,
-                reviews=result.auto_reviews,
-            )
         if pending_force:
             self.request_refresh(item_type=item_type, env_id=env_id, force=True)
 
@@ -530,6 +539,8 @@ class GitHubWorkCoordinator(QObject):
     def _auth_scope_observed(self, auth_scope: str | None) -> None:
         changed: list[tuple[str, str]] = []
         with self._state_lock:
+            self._observed_auth_scope = auth_scope
+            self._has_observed_auth_scope = True
             for key, entry in list(self._cache.items()):
                 if entry.auth_scope == auth_scope:
                     continue
@@ -539,6 +550,10 @@ class GitHubWorkCoordinator(QObject):
                 changed.append(key)
         for item_type, env_id in changed:
             self.cache_updated.emit(item_type, env_id)
+
+    def _is_auth_scope_current(self, auth_scope: str | None) -> bool:
+        with self._state_lock:
+            return bool(auth_scope) and self._has_observed_auth_scope and self._observed_auth_scope == auth_scope
 
     def _is_task_active(self, item_key: str) -> bool:
         with self._state_lock:

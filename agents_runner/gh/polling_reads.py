@@ -23,9 +23,11 @@ from .errors import GhManagementError
 from .rate_limiter import push_rate_limit_scope
 
 T = TypeVar("T")
+ReadKey = tuple[object, ...]
+ScopeObserver = Callable[[str | None], None]
 
 LIST_TTL_S = 45.0
-THREAD_TTL_S = 300.0
+THREAD_TTL_S = 90.0
 _ERROR_TTL_S = 5.0
 _MAX_CACHE_ENTRIES = 512
 _MAX_CACHE_BYTES = 32 * 1024 * 1024
@@ -41,10 +43,12 @@ class _CacheRecord:
 
 
 class _ReadFlight:
-    def __init__(self) -> None:
+    def __init__(self, *, force: bool) -> None:
         self.event = threading.Event()
         self.value: object = None
         self.error: Exception | None = None
+        self.force = force
+        self.force_requested = False
 
 
 class BoundedGitHubReadCache:
@@ -67,21 +71,15 @@ class BoundedGitHubReadCache:
                 self._size_bytes = 0
             return self._scope_generation
 
-    def read(
-        self,
-        *,
-        key: tuple[object, ...],
-        loader: Callable[[], T],
-        ttl_s: float,
-        auth_expires_at: float,
-        force: bool,
-    ) -> T:
+    def read(self, *, key: ReadKey, loader: Callable[[], T], ttl_s: float, auth_expires_at: float, force: bool) -> T:
         while True:
             with self._lock:
                 now_s = time.monotonic()
                 self._expire_locked(now_s)
                 record = self._entries.get(key)
-                if not force and record is not None and record.expires_at > now_s:
+                if force:
+                    self._remove_locked(key)
+                elif record is not None and record.expires_at > now_s:
                     self._entries.move_to_end(key)
                     if record.error is not None:
                         raise record.error
@@ -90,14 +88,18 @@ class BoundedGitHubReadCache:
                 flight = self._flights.get(key)
                 is_owner = flight is None
                 if flight is None:
-                    flight = _ReadFlight()
+                    flight = _ReadFlight(force=force)
                     self._flights[key] = flight
                     generation = self._scope_generation
                 else:
+                    if force and not flight.force:
+                        flight.force_requested = True
                     generation = self._scope_generation
 
             if not is_owner:
                 flight.event.wait()
+                if force and not flight.force:
+                    continue
                 if flight.error is not None:
                     raise flight.error
                 return cast(T, copy.copy(flight.value))
@@ -108,7 +110,11 @@ class BoundedGitHubReadCache:
                 with self._lock:
                     flight.error = exc
                     expires_at = min(time.monotonic() + _ERROR_TTL_S, auth_expires_at)
-                    if generation == self._scope_generation and expires_at > time.monotonic():
+                    if (
+                        not flight.force_requested
+                        and generation == self._scope_generation
+                        and expires_at > time.monotonic()
+                    ):
                         self._store_locked(key, _CacheRecord(None, exc, expires_at, 0))
                     self._flights.pop(key, None)
                     flight.event.set()
@@ -119,7 +125,8 @@ class BoundedGitHubReadCache:
                     expires_at = min(time.monotonic() + max(0.0, ttl_s), auth_expires_at)
                     size = _estimate_size(value)
                     if (
-                        generation == self._scope_generation
+                        not flight.force_requested
+                        and generation == self._scope_generation
                         and size <= _MAX_CACHE_VALUE_BYTES
                         and expires_at > time.monotonic()
                     ):
@@ -127,6 +134,11 @@ class BoundedGitHubReadCache:
                     self._flights.pop(key, None)
                     flight.event.set()
                 return copy.copy(value)
+
+    def _remove_locked(self, key: ReadKey) -> None:
+        record = self._entries.pop(key, None)
+        if record is not None:
+            self._size_bytes -= record.size
 
     def _store_locked(self, key: tuple[object, ...], record: _CacheRecord) -> None:
         previous = self._entries.pop(key, None)
@@ -176,15 +188,8 @@ _active_session: ContextVar[GitHubPollingReadSession | None] = ContextVar("githu
 class GitHubPollingReadSession:
     """Lazily validate auth in a worker and share account-scoped polling reads."""
 
-    def __init__(
-        self,
-        *,
-        force: bool = False,
-        auth_snapshot_provider: Callable[..., GhAuthSnapshot] = get_gh_auth_snapshot,
-        on_scope_observed: Callable[[str | None], None] | None = None,
-    ) -> None:
+    def __init__(self, *, force: bool = False, on_scope_observed: ScopeObserver | None = None) -> None:
         self.force = bool(force)
-        self._auth_snapshot_provider = auth_snapshot_provider
         self._on_scope_observed = on_scope_observed
         self._lock = threading.Lock()
         self._snapshot: GhAuthSnapshot | None = None
@@ -205,7 +210,7 @@ class GitHubPollingReadSession:
             if self._snapshot_error is not None:
                 raise self._snapshot_error
             try:
-                snapshot = self._auth_snapshot_provider(timeout_s=10.0, use_cache=True, background=True)
+                snapshot = get_gh_auth_snapshot(timeout_s=10.0, use_cache=True, background=True)
                 self._validate_snapshot(snapshot)
             except Exception as exc:
                 _read_cache.activate_scope("")

@@ -372,16 +372,6 @@ class AutoReviewCollector:
                                 message=f"[github-auto-review] polling state update failed: {exc}",
                             )
                     continue
-                if auto_reactions_enabled:
-                    try:
-                        self._add_anchor_eyes_reaction(
-                            repo_owner, repo_name, item.number, source, candidate.get("anchor_id")
-                        )
-                    except Exception as exc:
-                        self._warn_once(
-                            key="auto_review_add_eyes_failed",
-                            message=f"[github-auto-review] failed to add eyes reactions during auto-start scans. first_error={exc}",
-                        )
                 results.append(
                     {
                         "item_type": item.item_type,
@@ -400,6 +390,7 @@ class AutoReviewCollector:
                         "mention_created_at": candidate.get("mention_created_at", ""),
                         "mention_url": candidate.get("mention_url", ""),
                         "item_key": item_key,
+                        "auto_reactions_enabled": auto_reactions_enabled,
                     }
                 )
                 queued_snapshot.add(mention_key)
@@ -441,6 +432,19 @@ class AutoReviewCollector:
             with polling_api_scope():
                 return has_issue_reaction(repo_owner, repo_name, issue_number=item_number, reaction="eyes")
         raise ValueError(f"unsupported mention source: {source}")
+
+    def apply_candidate_reaction(self, repo_owner: str, repo_name: str, candidate: dict[str, object]) -> None:
+        item_number = self._safe_positive_int(candidate.get("number"))
+        source = str(candidate.get("trigger_source") or "").strip().lower()
+        mention_key = str(candidate.get("mention_key") or "").strip()
+        anchor_id = item_number if source in {"pr_body", "issue_body"} else mention_key.rsplit(":", 1)[-1]
+        try:
+            self._add_anchor_eyes_reaction(repo_owner, repo_name, item_number, source, anchor_id)
+        except Exception as exc:
+            self._warn_once(
+                key="auto_review_add_eyes_failed",
+                message=f"[github-auto-review] failed to add eyes reactions during auto-start scans. first_error={exc}",
+            )
 
     def _add_anchor_eyes_reaction(
         self, repo_owner: str, repo_name: str, item_number: int, source: str, anchor_id: object

@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 from typing import cast
 
@@ -12,30 +13,31 @@ from agents_runner.ui.pages.github_auto_review import mention_item_key
 from agents_runner.prompts.github_prompting import GitHubWorkItemPromptContext
 from agents_runner.prompts.github_prompting import build_github_work_item_prompt
 
+ReviewPayload = dict[str, object]
+ReviewBatch = list[ReviewPayload]
+TaskRequest = Callable[[str, ReviewPayload], None]
+ActiveCheck = Callable[[str], bool]
+ActiveMarker = Callable[[str], None]
+
+
+@dataclass(frozen=True)
+class GitHubWorkAutoReviewHooks:
+    collector: AutoReviewCollector
+    request_task: TaskRequest
+    is_item_active: ActiveCheck
+    mark_item_active: ActiveMarker
+
 
 class GitHubWorkAutoReviewDispatcher:
     """Turn environment-scoped mention decisions into isolated task requests."""
 
-    def __init__(
-        self,
-        *,
-        collector: AutoReviewCollector,
-        request_task: Callable[[str, dict[str, object]], None],
-        is_item_active: Callable[[str], bool],
-        mark_item_active: Callable[[str], None],
-    ) -> None:
-        self._collector = collector
-        self._request_task = request_task
-        self._is_item_active = is_item_active
-        self._mark_item_active = mark_item_active
+    def __init__(self, hooks: GitHubWorkAutoReviewHooks) -> None:
+        self._collector = hooks.collector
+        self._request_task = hooks.request_task
+        self._is_item_active = hooks.is_item_active
+        self._mark_item_active = hooks.mark_item_active
 
-    def dispatch(
-        self,
-        *,
-        env_id: str,
-        repo_context: GitHubRepoContext | None,
-        reviews: list[dict[str, object]],
-    ) -> None:
+    def dispatch(self, *, env_id: str, repo_context: GitHubRepoContext | None, reviews: ReviewBatch) -> None:
         if repo_context is None:
             return
 
