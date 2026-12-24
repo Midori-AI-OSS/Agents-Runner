@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Callable
-
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor
@@ -26,6 +24,7 @@ from agents_runner.environments import ALLOWED_STAINS
 from agents_runner.task_archives import DoneTaskPage
 from agents_runner.ui.lucide_icons import lucide_icon
 from agents_runner.ui.pages.dashboard_animations import PastTaskAnimator
+from agents_runner.ui.pages.dashboard_loader import LoadCallback
 from agents_runner.ui.pages.dashboard_loader import PastTaskProgressiveLoader
 from agents_runner.ui.pages.dashboard_row import TaskRow
 from agents_runner.ui.task_model import Task
@@ -79,12 +78,7 @@ class DashboardPage(QWidget):
     clean_old_requested = Signal()
     task_discard_requested = Signal(str)
 
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        *,
-        load_past_batch_callback: Callable[[int, int], DoneTaskPage] | None = None,
-    ) -> None:
+    def __init__(self, parent: QWidget | None = None, *, load_past_batch_callback: LoadCallback = None) -> None:
         super().__init__(parent)
         self._selected_task_id: str | None = None
         self._filter_text_tokens: list[str] = []
@@ -248,8 +242,7 @@ class DashboardPage(QWidget):
 
         # Initialize progressive loader
         self._past_loader = PastTaskProgressiveLoader(
-            load_callback=self._request_load_batch,
-            indicator_callback=self._set_loading_indicator_visible,
+            callbacks=(self._request_load_batch, self._set_loading_indicator_visible),
             parent=self,  # Add parent for proper Qt lifecycle
         )
 

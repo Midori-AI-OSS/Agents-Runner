@@ -24,6 +24,7 @@ from PySide6.QtNetwork import QNetworkAccessManager
 
 from agents_runner.environments import Environment
 from agents_runner.persistence import default_state_path
+from agents_runner.task_archives import DoneTaskArchiveSnapshot
 from agents_runner.ui.bridges import TaskRunnerBridge
 from agents_runner.ui.constants import APP_TITLE
 from agents_runner.ui.graphics import GlassRoot
@@ -169,7 +170,7 @@ class MainWindow(  # pyright: ignore[reportIncompatibleMethodOverride]
         self._task_workspace_migration_thread: QThread | None = None
         self._task_workspace_migration_worker: object | None = None
         self._state_path = default_state_path()
-        self._past_task_archive_snapshot = None
+        self._past_task_archive_snapshot: DoneTaskArchiveSnapshot | None = None
         self._active_art_channel: str = ""
         self._active_art_url: str = ""
         self._has_dynamic_spec: bool = False

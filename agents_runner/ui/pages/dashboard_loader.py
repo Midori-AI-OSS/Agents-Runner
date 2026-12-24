@@ -12,6 +12,11 @@ from PySide6.QtCore import QTimer
 
 from agents_runner.task_archives import DoneTaskPage
 
+type PastTaskLoadCallback = Callable[[int, int], DoneTaskPage]
+type LoadCallback = PastTaskLoadCallback | None
+type PastTaskIndicatorCallback = Callable[[bool], None]
+type PastTaskLoaderCallbacks = tuple[PastTaskLoadCallback, PastTaskIndicatorCallback]
+
 
 class PastTaskProgressiveLoader:
     """Manages progressive background loading of past tasks.
@@ -24,24 +29,18 @@ class PastTaskProgressiveLoader:
     PROGRESSIVE_BATCH_SIZE = 1
     YIELD_TIME_MS = 100
 
-    def __init__(
-        self,
-        load_callback: Callable[[int, int], DoneTaskPage],
-        indicator_callback: Callable[[bool], None],
-        parent: QObject | None = None,
-    ) -> None:
+    def __init__(self, callbacks: PastTaskLoaderCallbacks, parent: QObject | None = None) -> None:
         """Initialize the progressive loader.
 
         Args:
-            load_callback: Function(offset, limit) -> loaded page.
+            callbacks: Page loader and indicator-update functions.
                 Should load tasks and return the next archive cursor.
-            indicator_callback: Function(is_loading) -> None.
-                Called to show/hide loading indicator.
             parent: Optional parent QObject for proper Qt lifecycle.
 
         Raises:
             TypeError: If callbacks are not callable.
         """
+        load_callback, indicator_callback = callbacks
         if not callable(load_callback):
             raise TypeError("load_callback must be callable")
         if not callable(indicator_callback):
