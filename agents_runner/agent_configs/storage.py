@@ -1,6 +1,7 @@
 import os
 import tempfile
 
+from collections.abc import Iterable
 from typing import Any, cast
 
 import tomli_w
@@ -168,3 +169,32 @@ def find_envs_referencing_config(state_path: str, config_id: str) -> list[str]:
             seen.add(env_id)
 
     return referenced
+
+
+def count_envs_referencing_configs(state_path: str, config_ids: Iterable[str]) -> dict[str, int]:
+    targets = {str(config_id or "").strip() for config_id in config_ids}
+    targets.discard("")
+    counts = dict.fromkeys(targets, 0)
+    path = str(state_path or "").strip()
+    if not targets or not path:
+        return counts
+
+    from agents_runner.environments.storage import load_environments
+
+    data_dir = os.path.dirname(path) or os.getcwd()
+    envs = load_environments(data_dir)
+    seen: set[str] = set()
+
+    for env in envs.values():
+        env_id = str(getattr(env, "env_id", "") or "").strip()
+        if not env_id or env_id in seen:
+            continue
+        seen.add(env_id)
+
+        selection = getattr(env, "agent_selection", None)
+        agents: list[object] = selection.agents if selection is not None else []
+        referenced = {str(getattr(agent, "config_id", "") or "").strip() for agent in agents}
+        for config_id in targets.intersection(referenced):
+            counts[config_id] += 1
+
+    return counts

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import QWidget
 
 from agents_runner.agent_cli import normalize_agent
 from agents_runner.agent_configs.model import AgentConfig
+from agents_runner.agent_configs.storage import count_envs_referencing_configs
 from agents_runner.agent_configs.storage import delete_agent_config
 from agents_runner.agent_configs.storage import find_envs_referencing_config
 from agents_runner.agent_configs.storage import load_agent_configs
@@ -977,23 +978,14 @@ class SettingsFormMixin:
             return state_path
         return default_state_path()
 
-    def _agent_config_usage_counts(self) -> dict[str, int]:
+    def _agent_config_usage_counts(self, configs: list[AgentConfig]) -> dict[str, int]:
         state_path = self._resolve_state_path()
-        counts: dict[str, int] = {}
+        config_ids = {str(cfg.config_id or "").strip() for cfg in configs}
+        config_ids.discard("")
         try:
-            configs = load_agent_configs(state_path)
+            return count_envs_referencing_configs(state_path, config_ids)
         except Exception:
-            configs = []
-        for cfg in configs:
-            config_id = str(getattr(cfg, "config_id", "") or "").strip()
-            if not config_id:
-                continue
-            try:
-                refs = find_envs_referencing_config(state_path, config_id)
-            except Exception:
-                refs = []
-            counts[config_id] = len(refs)
-        return counts
+            return dict.fromkeys(config_ids, 0)
 
     def _refresh_agent_configs_list(self, *, select_config_id: str = "") -> None:
         if not hasattr(self, "_agent_configs_list"):
@@ -1014,7 +1006,7 @@ class SettingsFormMixin:
             str(cfg.config_id or "").strip(): cfg for cfg in configs if str(getattr(cfg, "config_id", "") or "").strip()
         }
 
-        usage_counts = self._agent_config_usage_counts()
+        usage_counts = self._agent_config_usage_counts(configs)
 
         self._agent_configs_list.clear()
         if not configs:
